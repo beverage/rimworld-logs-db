@@ -23,7 +23,7 @@ row in the table. Everything else here only proposes repositories for it:
    the next search. It needs no Workshop id, so it reaches mods RimSort's
    database lacks, but it allows 10 searches a minute, and GitHub's code index
    leaves out whole repositories: of 12 repositories known to declare a mod at
-   their root, it found 9 (2026-12-03). It finds no forks either.
+   their root, it found 9 (2026-12-02). It finds no forks either.
 
 A fork counts in the sweep and in code search only when its root About.xml
 declares a packageId its parent's does not. A continuation renames the mod
