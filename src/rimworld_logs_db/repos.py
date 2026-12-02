@@ -9,29 +9,41 @@ row in the table. Everything else here only proposes repositories for it:
    100 items a call with no key. A link to github.com in a mod's own
    description is its author's pointer to the source. Each linked repository
    is checked in full: every About/About.xml in its tree.
-2. Owner sweep. The owner of every repository found that way, and every
-   GitHub profile a description links, has their own repositories listed, and
-   each one that is not a fork is checked at its root About/About.xml. One link
-   on one mod's page maps the rest of that author's mods: the Vanilla Expanded
-   framework's link reaches the whole Vanilla-Expanded organization.
+2. Owner sweep. The owner of every repository found by any source, and every
+   GitHub profile a description links, has their repositories listed, and
+   each one is checked at its root About/About.xml. One link on one mod's page
+   maps the rest of that author's mods: the Vanilla Expanded framework's link
+   reaches the whole Vanilla-Expanded organization.
 3. Name search, off unless asked for (`--search N`). GitHub's repository search
    runs the Steam title of the N most-used mods still unmatched, and its top
    five hits are checked in full. Owners it finds are swept too.
+4. Code search, off unless asked for (`--code-search N`). GitHub's code search
+   looks for the packageId in files named About.xml, for the N most-used mods
+   still unmatched, and the owner of each hit that checks out is swept before
+   the next search. It needs no Workshop id, so it reaches mods RimSort's
+   database lacks, but it allows 10 searches a minute, and GitHub's code index
+   leaves out whole repositories: of 12 repositories known to declare a mod at
+   their root, it found 9 (2026-12-03). It finds no forks either.
 
-A pilot on the 300 most-used 1.7 mods (2026-12-02) found 77 through Steam
-links, and the owner sweep raised that to 205. Name search found 17 of the 40
-most-used and added little the sweep had not: its hits are mostly
-translations, compatibility patches and unrelated projects of the same name,
-and it allows 30 searches a minute. Searching code for the packageId was left
-out. It finds the repositories that list a mod as a dependency, modpacks
-mostly, far more often than the mod itself, at 10 searches a minute.
+A fork counts in the sweep and in code search only when its root About.xml
+declares a packageId its parent's does not. A continuation renames the mod
+(MemeGoddess's Pick Up And Haul is memegoddess.pickupandhaul, forked from
+Mehni's mehni.pickupandhaul); a copy kept for a pull request or a private patch
+keeps the name, and 42 of the 57 forks in Mehni's network do. A fork a Workshop
+page links counts whatever it declares.
+
+The sweep and code search read the root About/About.xml only. Code search
+finds the copies that modpacks, mod managers' test fixtures and download dumps
+keep in subfolders, and each of those passes the About.xml check, so a
+subfolder About.xml counts only in a repository a Workshop page links.
 
 A row says that an About.xml in that repository names that packageId. It does
 not say who wrote the mod: a copy of a mod committed without GitHub's fork
 button counts too. Where several repositories name one packageId,
 `is_primary` marks one: the repository the mod's Workshop page links, then one
 that is not a fork, then one that is not archived, then the most recently
-pushed.
+pushed. `fork_of` names the root of a fork's network, so continuations can be
+grouped with the mod they continue.
 
 Answers from Steam and GitHub are kept in repos.sqlite, apart from the index,
 and reused for `--max-age` days, so a run that stops can be started again and a
@@ -75,15 +87,24 @@ STEAMDB_URL = "https://raw.githubusercontent.com/RimSort/Steam-Workshop-Database
 STEAM_DETAILS = "https://api.steampowered.com/ISteamRemoteStorage/GetPublishedFileDetails/v1/"
 RAW_FILES = "raw.githubusercontent.com"
 STEAMDB_MAX_AGE = dt.timedelta(days=7)
+# RimSort's volunteers update the database every few months; past this, say that new mods are missing from it.
+STEAMDB_STALE = dt.timedelta(days=60)
 STEAM_BATCH = 100
 STEAM_PAUSE = 1.0
 MAX_LINKS_PER_MOD = 6
 MAX_ABOUT_FILES = 30
 MAX_ABOUT_BYTES = 1 << 20
+ROOT_ABOUT = "About/About.xml"
 # An owner's first 1,000 repositories. A description that credits a large organization would otherwise
 # cost a raw request for every repository it has.
 MAX_OWNER_PAGES = 10
 SEARCH_HITS = 5
+# Code search allows 10 requests a minute. A popular mod's hits are mostly other mods' About.xml files listing it
+# as a dependency, so only the first 20 root About.xml hits are read.
+CODE_PAUSE = 6.0
+CODE_HITS = 100
+CODE_ROOT_HITS = 20
+SEARCHABLE = re.compile(r"[a-z0-9][a-z0-9._-]*")
 # Enough requests in flight that the --rps cap, not the host's latency, sets the pace: four managed
 # 2.6 a second against a cap of 4 (2026-12-02).
 RAW_WORKERS = 8
@@ -112,6 +133,7 @@ SCHEMA = pa.schema(
         ("workshop_id", pa.int64()),
         ("about_path", pa.string()),
         ("fork", pa.bool_()),
+        ("fork_of", pa.string()),
         ("archived", pa.bool_()),
         ("stars", pa.int32()),
         ("pushed_at", pa.timestamp("s", tz="UTC")),
@@ -138,8 +160,9 @@ CREATE TABLE IF NOT EXISTS repos (
     stars          INTEGER,
     pushed_at      TEXT,
     depth          TEXT NOT NULL,        -- tree: every About.xml was read; root: About/About.xml only
-    about          TEXT NOT NULL,        -- JSON list of [path, packageId]
-    checked_at     TEXT NOT NULL
+    about          TEXT NOT NULL,        -- JSON list of [path, packageId]; a fork's copy of its parent's is left out
+    checked_at     TEXT NOT NULL,
+    fork_of        TEXT                  -- a fork's network root, owner/name
 );
 CREATE TABLE IF NOT EXISTS owners (
     owner    TEXT PRIMARY KEY,           -- lower case
@@ -149,6 +172,11 @@ CREATE TABLE IF NOT EXISTS owners (
 CREATE TABLE IF NOT EXISTS searches (
     package_id  TEXT PRIMARY KEY,
     hits        TEXT NOT NULL,           -- JSON list of owner/name
+    searched_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS code_searches (
+    package_id  TEXT PRIMARY KEY,
+    hits        TEXT NOT NULL,           -- JSON list of {repo, path, ref}: root About.xml files declaring it
     searched_at TEXT NOT NULL
 );
 """
@@ -203,6 +231,14 @@ def workshop_index(steamdb: dict) -> dict[str, list[str]]:
     return index
 
 
+def steamdb_date(steamdb: dict) -> dt.date | None:
+    """The day RimSort's database was built, from its version stamp (Unix seconds)."""
+    stamp = steamdb.get("version")
+    if not isinstance(stamp, int) or stamp <= 0:
+        return None
+    return dt.datetime.fromtimestamp(stamp, dt.UTC).date()
+
+
 def choose_item(items: list[dict]) -> dict | None:
     """Of the Workshop items listing one packageId, the one Steam returned with the most subscribers.
 
@@ -231,6 +267,10 @@ def most_used(counts: Counter, min_logs: int, top: int) -> list[tuple[str, int]]
         key=lambda pair: (-pair[1], pair[0]),
     )
     return mods[:top] if top else mods
+
+
+def code_query(package_id: str) -> str:
+    return f'"{package_id}" filename:About.xml'
 
 
 # Reading the mod lists.
@@ -284,6 +324,8 @@ class Net:
         self.throttle = download.Throttle(rps)
         self.stop = threading.Event()
         self.api_calls = 0
+        self.code_searches = 0
+        self.next_code_search = 0.0
 
     def api(self, path: str):
         """GET an API path as JSON; None when GitHub has nothing there."""
@@ -299,6 +341,32 @@ class Net:
         """owner/name of the top repository search hits."""
         body = self.api(f"/search/repositories?per_page={SEARCH_HITS}&q={urllib.parse.quote(query)}")
         return [item["full_name"] for item in (body or {}).get("items", [])[:SEARCH_HITS]]
+
+    def code_search(self, query: str) -> list[dict]:
+        """Code search hits, each a repository, a path and the commit GitHub indexed, paced to 10 a minute."""
+        time.sleep(max(0.0, self.next_code_search - time.monotonic()))
+        self.code_searches += 1
+        headers = None
+        try:
+            body, headers = listing.api_get(
+                f"/search/code?per_page={CODE_HITS}&q={urllib.parse.quote(query)}", self.token
+            )
+        except NotFound:
+            return []
+        except GiveUp as exc:
+            if "HTTP 422" in str(exc):  # a query GitHub will not run; one mod's search, not the whole step
+                return []
+            raise
+        finally:
+            wait = CODE_PAUSE
+            if headers is not None and headers.get("x-ratelimit-remaining") == "0":
+                wait = max(wait, int(headers.get("x-ratelimit-reset", "0")) - time.time() + 1)
+            self.next_code_search = time.monotonic() + wait
+        hits = []
+        for item in body.get("items", []):
+            ref = urllib.parse.parse_qs(urllib.parse.urlsplit(item.get("url", "")).query).get("ref", ["HEAD"])[0]
+            hits.append({"repo": item["repository"]["full_name"], "path": item["path"], "ref": ref})
+        return hits
 
     def raw(self, full_name: str, ref: str, path: str) -> bytes | None:
         """One file from GitHub's raw file host, or None when it has none."""
@@ -351,18 +419,31 @@ class Net:
         """Save a URL to a file, replacing it only once the download is whole."""
         part = dest.with_name(dest.name + ".part")
         request = urllib.request.Request(url, headers={"User-Agent": USER_AGENT})
-        with urllib.request.urlopen(request, timeout=300) as response, part.open("wb") as out:
-            shutil.copyfileobj(response, out)
+        try:
+            with urllib.request.urlopen(request, timeout=300) as response, part.open("wb") as out:
+                shutil.copyfileobj(response, out)
+        except BaseException:
+            part.unlink(missing_ok=True)
+            raise
         os.replace(part, dest)
 
 
 def load_steamdb(folder: Path, net: Net) -> dict:
-    """RimSort's Workshop database, downloaded again when the copy is a week old."""
+    """RimSort's Workshop database, downloaded again when the copy is a week old.
+
+    When the download fails, the copy already on disk is used; with no copy, the step stops.
+    """
     path = folder / "steamDB.json"
     age = time.time() - path.stat().st_mtime if path.exists() else None
     if age is None or age > STEAMDB_MAX_AGE.total_seconds():
         say("downloading RimSort's Workshop database")
-        net.download(STEAMDB_URL, path)
+        try:
+            net.download(STEAMDB_URL, path)
+        except (OSError, http.client.HTTPException) as exc:
+            if not path.exists():
+                raise GiveUp(f"RimSort's Workshop database: {exc!r}") from exc
+            saved = dt.datetime.fromtimestamp(path.stat().st_mtime, dt.UTC).date()
+            say(f"  download failed ({exc!r}); using the copy saved on {saved}")
     with path.open(encoding="utf-8") as handle:
         return json.load(handle)
 
@@ -375,6 +456,11 @@ def open_cache(path: Path) -> sqlite3.Connection:
     con = sqlite3.connect(path)
     con.row_factory = sqlite3.Row
     con.executescript(CACHE_SCHEMA)
+    if "fork_of" not in {row["name"] for row in con.execute("PRAGMA table_info(repos)")}:
+        # A cache from before forks were read: its sweeps left every fork out, so each owner is swept again.
+        con.execute("ALTER TABLE repos ADD COLUMN fork_of TEXT")
+        con.execute("DELETE FROM owners")
+        con.commit()
     return con
 
 
@@ -386,9 +472,16 @@ class Matcher:
         self.net = net
         self.cutoff = dt.datetime.now(dt.UTC) - dt.timedelta(days=max_age_days)
         self.seen: set[str] = set()  # repositories checked or confirmed fresh in this run, lower case
+        self.named: set[str] = set()  # packageIds those repositories declare
+        self.parents: dict[str, str | None] = {}  # a parent repository's root packageId, by owner/name in lower case
 
     def fresh(self, stamp: str | None) -> bool:
         return bool(stamp) and parse_time(stamp) >= self.cutoff
+
+    def see(self, row: sqlite3.Row | None) -> None:
+        if row and row["full_name"]:
+            self.seen.add(row["full_name"].lower())
+            self.named.update(package_id for _, package_id in json.loads(row["about"]))
 
     def workshop_items(self, workshop_ids: list[str]) -> dict[str, dict]:
         """Each Workshop item's title, subscribers and GitHub links, asking Steam for any not fresh."""
@@ -424,10 +517,11 @@ class Matcher:
     def cached_repo(self, key: str) -> sqlite3.Row | None:
         return self.con.execute("SELECT * FROM repos WHERE key = ?", (key,)).fetchone()
 
-    def store_repo(self, key: str, info: dict | None, depth: str, about: list) -> sqlite3.Row:
+    def store_repo(self, key: str, info: dict | None, depth: str, about: list, fork_of: str | None) -> sqlite3.Row:
         info = info or {}
         self.con.execute(
-            "INSERT OR REPLACE INTO repos VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            "INSERT OR REPLACE INTO repos (key, full_name, default_branch, fork, archived, stars, pushed_at, depth,"
+            " about, checked_at, fork_of) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
             (
                 key,
                 info.get("full_name"),
@@ -439,6 +533,7 @@ class Matcher:
                 depth,
                 json.dumps(about),
                 now_iso(),
+                fork_of,
             ),
         )
         self.con.commit()
@@ -452,6 +547,30 @@ class Matcher:
             if package_id:
                 found.append([path, package_id])
         return found
+
+    def parent_package(self, parent: dict) -> str | None:
+        key = parent["full_name"].lower()
+        if key not in self.parents:
+            body = self.net.raw(parent["full_name"], parent.get("default_branch") or "HEAD", ROOT_ABOUT)
+            self.parents[key] = about_package_id(body) if body else None
+        return self.parents[key]
+
+    def read_root(self, repo: dict, path: str = ROOT_ABOUT) -> tuple[list[list[str]], str | None]:
+        """A repository's root About.xml as [[path, packageId]], and a fork's network root.
+
+        A fork's About.xml is left out when it declares its parent's packageId: a
+        continuation renames the mod, while a copy for a pull request keeps the name.
+        """
+        about = self.read_about(repo["full_name"], repo["default_branch"], [path])
+        if not repo.get("fork") or not about:
+            return about, None
+        # An owner's listing leaves out a fork's parent; the repository's own page has it.
+        info = repo if "parent" in repo else (self.net.api(f"/repos/{repo['full_name']}") or {})
+        parent, source = info.get("parent"), info.get("source") or info.get("parent")
+        fork_of = source["full_name"] if source else None
+        if parent and self.parent_package(parent) == about[0][1]:
+            return [], fork_of
+        return about, fork_of
 
     def check_repo(self, name: str) -> sqlite3.Row | None:
         """Read every About.xml in a repository. None when GitHub has no such repository."""
@@ -471,22 +590,24 @@ class Matcher:
                     if entry.get("type") == "blob" and entry["path"].lower().endswith("about/about.xml")
                 ]
                 about = self.read_about(info["full_name"], branch, sorted(paths)[:MAX_ABOUT_FILES])
-            row = self.store_repo(key, info, "tree", about)
+            source = (info or {}).get("source") or (info or {}).get("parent")
+            fork_of = source["full_name"] if (info or {}).get("fork") and source else None
+            row = self.store_repo(key, info, "tree", about, fork_of)
         if not row["full_name"]:
             return None
-        self.seen.add(row["full_name"].lower())
+        self.see(row)
         return row
 
     def sweep(self, owner: str) -> int:
-        """Check the root About.xml of every repository an owner has that is not a fork.
+        """Check the root About.xml of every repository an owner has, forks by the rule in read_root.
 
         Returns how many repositories were read this time.
         """
         known = self.con.execute("SELECT swept_at FROM owners WHERE owner = ?", (owner.lower(),)).fetchone()
         if known and self.fresh(known["swept_at"]):
             # GitHub owner names hold only letters, digits and hyphens, so nothing in one is a LIKE wildcard.
-            names = self.con.execute("SELECT full_name FROM repos WHERE full_name LIKE ?", (f"{owner}/%",))
-            self.seen.update(name.lower() for (name,) in names)
+            for row in self.con.execute("SELECT * FROM repos WHERE full_name LIKE ?", (f"{owner}/%",)):
+                self.see(row)
             return 0
         listed: list[dict] = []
         for page in range(1, MAX_OWNER_PAGES + 1):
@@ -494,22 +615,19 @@ class Matcher:
             listed += body or []
             if not body or len(body) < 100:
                 break
-        own = [repo for repo in listed if not repo.get("fork") and repo.get("default_branch")]
+        own = [repo for repo in listed if repo.get("default_branch")]
         todo = []
         for repo in own:
-            key = repo["full_name"].lower()
-            row = self.cached_repo(key)
-            self.seen.add(key)
+            row = self.cached_repo(repo["full_name"].lower())
             # A repository already read in full, or read at its root since it was last pushed, stays as it is.
             if row and self.fresh(row["checked_at"]) and (row["pushed_at"] or "") >= (repo.get("pushed_at") or ""):
+                self.see(row)
                 continue
             todo.append(repo)
         with cf.ThreadPoolExecutor(max_workers=RAW_WORKERS) as pool:
-            results = pool.map(
-                lambda repo: self.read_about(repo["full_name"], repo["default_branch"], ["About/About.xml"]), todo
-            )
-            for repo, about in zip(todo, results, strict=True):
-                self.store_repo(repo["full_name"].lower(), repo, "root", about)
+            results = pool.map(self.read_root, todo)
+            for repo, (about, fork_of) in zip(todo, results, strict=True):
+                self.see(self.store_repo(repo["full_name"].lower(), repo, "root", about, fork_of))
         self.con.execute("INSERT OR REPLACE INTO owners VALUES (?, ?, ?)", (owner.lower(), len(own), now_iso()))
         self.con.commit()
         return len(todo)
@@ -523,6 +641,44 @@ class Matcher:
         self.con.execute("INSERT OR REPLACE INTO searches VALUES (?, ?, ?)", (package_id, json.dumps(hits), now_iso()))
         self.con.commit()
         return hits
+
+    def code_search(self, package_id: str) -> list[dict]:
+        """Code search hits that are a root About.xml declaring this packageId as its own.
+
+        A hit in a subfolder is a copy in a modpack, a fixture or a download dump
+        more often than a mod's own source, and is not read. A root hit whose
+        About.xml only lists the mod as a dependency is read and dropped.
+        """
+        row = self.con.execute("SELECT * FROM code_searches WHERE package_id = ?", (package_id,)).fetchone()
+        if row and self.fresh(row["searched_at"]):
+            return json.loads(row["hits"])
+        hits = self.net.code_search(code_query(package_id))
+        roots = [hit for hit in hits if hit["path"].lower() == ROOT_ABOUT.lower()][:CODE_ROOT_HITS]
+        own = []
+        for hit in roots:
+            body = self.net.raw(hit["repo"], hit["ref"], hit["path"])
+            if body and about_package_id(body) == package_id:
+                own.append(hit)
+        self.con.execute(
+            "INSERT OR REPLACE INTO code_searches VALUES (?, ?, ?)", (package_id, json.dumps(own), now_iso())
+        )
+        self.con.commit()
+        return own
+
+    def check_code_hit(self, package_id: str, hit: dict) -> sqlite3.Row | None:
+        """The hit's repository, when its root About.xml on the default branch still declares this packageId."""
+        key = hit["repo"].lower()
+        row = self.cached_repo(key)
+        if not (row and self.fresh(row["checked_at"])):
+            info = self.net.api(f"/repos/{hit['repo']}")
+            if not info or not info.get("default_branch"):
+                return None
+            about, fork_of = self.read_root(info, hit["path"])
+            row = self.store_repo(key, info, "root", about, fork_of)
+        if not row["full_name"] or package_id not in {p for _, p in json.loads(row["about"])}:
+            return None
+        self.see(row)
+        return row
 
     def naming(self) -> dict[str, list[dict]]:
         """packageId to the repositories seen in this run whose About.xml names it."""
@@ -548,8 +704,10 @@ def build_rows(
     chosen: dict[str, dict],
     linked: dict[str, set[str]],
     searched: dict[str, set[str]],
+    coded: dict[str, set[str]] | None = None,
 ) -> list[dict]:
     """The table's rows: every repository naming each mod, one of them marked primary."""
+    coded = coded or {}
     rows = []
     for package_id, _ in mods:
         item = chosen.get(package_id)
@@ -558,13 +716,14 @@ def build_rows(
             key = repo["full_name"].lower()
             if key in candidates:
                 continue
-            found_by = (
-                "steam_link"
-                if key in linked.get(package_id, set())
-                else "name_search"
-                if key in searched.get(package_id, set())
-                else "owner_sweep"
-            )
+            if key in linked.get(package_id, set()):
+                found_by = "steam_link"
+            elif key in searched.get(package_id, set()):
+                found_by = "name_search"
+            elif key in coded.get(package_id, set()):
+                found_by = "code_search"
+            else:
+                found_by = "owner_sweep"
             candidates[key] = {
                 "package_id": package_id,
                 "repo": repo["full_name"],
@@ -573,6 +732,7 @@ def build_rows(
                 "workshop_id": int(item["workshop_id"]) if item else None,
                 "about_path": repo["about_path"],
                 "fork": bool(repo["fork"]),
+                "fork_of": repo.get("fork_of"),
                 "archived": bool(repo["archived"]),
                 "stars": repo["stars"],
                 "pushed_at": repo["pushed_at"],
@@ -604,8 +764,12 @@ def match(
     min_logs: int = 5,
     search: int = 0,
     max_age_days: int = 30,
+    code_search: int = 0,
 ) -> tuple[list[dict], dict]:
-    """Find and check repositories for the archive's mods. Returns the rows and a summary."""
+    """Find and check repositories for the archive's mods. Returns the rows and a summary.
+
+    `code_search` is how many unmatched mods to search for by packageId; -1 searches them all.
+    """
     folder = data / REPOS
     say("counting the mods in the archive's logs")
     mods = most_used(mod_counts(dataset), min_logs, top)
@@ -613,7 +777,12 @@ def match(
     matcher = Matcher(open_cache(folder / "repos.sqlite"), net, max_age_days)
 
     # 1. Steam links.
-    ids_for = workshop_index(load_steamdb(folder, net))
+    steamdb = load_steamdb(folder, net)
+    built = steamdb_date(steamdb)
+    say(f"  RimSort's Workshop database was built on {built or 'an unknown day'}")
+    if built and dt.datetime.now(dt.UTC).date() - built > STEAMDB_STALE:
+        say("  that is over two months ago: Workshop links can reach no mod published since")
+    ids_for = workshop_index(steamdb)
     items = matcher.workshop_items(sorted({w for package_id, _ in mods for w in ids_for.get(package_id, [])}))
     chosen = {}
     for package_id, _ in mods:
@@ -663,7 +832,26 @@ def match(
                         new_owners.setdefault(owner.lower(), owner)
         sweep_all(sorted(new_owners.values(), key=str.lower))
 
-    rows = build_rows(mods, matcher.naming(), chosen, linked, searched)
+    # 4. Code search for the most-used mods still unmatched. Each hit's owner is swept before the next search, so
+    # the rest of that author's mods need no search of their own.
+    coded: dict[str, set[str]] = {}
+    if code_search:
+        unmatched = [p for p, _ in mods if p not in matcher.named and SEARCHABLE.fullmatch(p)]
+        if code_search > 0:
+            unmatched = unmatched[:code_search]
+        say(f"  searching GitHub's code for {len(unmatched)} unmatched mods by packageId")
+        for number, package_id in enumerate(unmatched, 1):
+            if package_id in matcher.named:
+                continue  # a sweep since the list was made found it
+            for hit in matcher.code_search(package_id):
+                row = matcher.check_code_hit(package_id, hit)
+                if row:
+                    coded.setdefault(package_id, set()).add(row["full_name"].lower())
+                    matcher.sweep(owner_of(row["full_name"]))
+            if number % 100 == 0 or number == len(unmatched):
+                say(f"  code search: {number}/{len(unmatched)} mods, {len(coded)} found, {net.code_searches} searches")
+
+    rows = build_rows(mods, matcher.naming(), chosen, linked, searched, coded)
     primary = [row for row in rows if row["is_primary"]]
     summary = {
         "mods": len(mods),
@@ -671,6 +859,8 @@ def match(
         **Counter(row["found_by"] for row in primary),
         "rows": len(rows),
         "api_calls": net.api_calls,
+        "code_searches": net.code_searches,
+        "steamdb": built or "unknown",
     }
     return rows, summary
 
@@ -685,6 +875,7 @@ def build(
     rps: float = 4.0,
     push: bool = False,
     net: Net | None = None,
+    code_search: int = 0,
 ) -> int:
     """Build the mod_repos table in the data folder, and upload it with `push`.
 
@@ -696,7 +887,7 @@ def build(
     if not net.token:
         say("no GitHub token found: unauthenticated calls are limited to 60 an hour")
     try:
-        rows, summary = match(data, net, logs_dataset(logs), top, min_logs, search, max_age_days)
+        rows, summary = match(data, net, logs_dataset(logs), top, min_logs, search, max_age_days, code_search)
     except Refused:
         print(f"RESULT repos stopped_refused api_calls={net.api_calls}")
         return 2

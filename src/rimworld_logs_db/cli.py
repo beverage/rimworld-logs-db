@@ -26,6 +26,19 @@ def iso_date(text: str) -> str:
     return text
 
 
+def count_or_all(text: str) -> int:
+    """An argparse type for a count that may be the word all, which becomes -1."""
+    if text == "all":
+        return -1
+    try:
+        value = int(text)
+    except ValueError as exc:
+        raise argparse.ArgumentTypeError(f"not a number or all: {text}") from exc
+    if value < 0:
+        raise argparse.ArgumentTypeError(f"not a number or all: {text}")
+    return value
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="rimworld-logs-db", description="Builds the RimWorld Logs DB archive.")
     parser.add_argument(
@@ -107,11 +120,22 @@ def build_parser() -> argparse.ArgumentParser:
     match.add_argument("--top", type=int, default=0, help="only the N most-used mods")
     match.add_argument("--min-logs", type=int, default=5, help="leave out mods in fewer logs than this")
     match.add_argument("--search", type=int, default=0, help="search GitHub by title for N unmatched mods")
+    match.add_argument(
+        "--code-search",
+        type=count_or_all,
+        default=0,
+        metavar="N|all",
+        help="search GitHub's code for the packageId of N unmatched mods, or all of them",
+    )
     match.add_argument("--max-age", type=int, default=30, help="days a cached answer is reused")
     match.add_argument("--rps", type=float, default=4.0, help="raw file requests a second")
     match.add_argument("--logs", type=Path, help="read mod lists from this folder of logs files, not the bucket")
     match.add_argument("--push", action="store_true", help="upload the table to the bucket")
-    match.set_defaults(run=lambda a: repos.build(a.data, a.logs, a.top, a.min_logs, a.search, a.max_age, a.rps, a.push))
+    match.set_defaults(
+        run=lambda a: repos.build(
+            a.data, a.logs, a.top, a.min_logs, a.search, a.max_age, a.rps, a.push, code_search=a.code_search
+        )
+    )
 
     status = commands.add_parser("status", help="counts by state and disk use")
     status.set_defaults(run=lambda a: pipeline.status(a.data))
