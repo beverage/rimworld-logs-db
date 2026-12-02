@@ -1,7 +1,7 @@
 """The command line: one subcommand per step, plus `run` for all of them.
 
 Exit codes: 0 ran; 1 a configuration, IO or upload error; 2 stopped early
-because the raw host kept refusing requests.
+because a raw file host kept refusing requests.
 """
 
 from __future__ import annotations
@@ -12,7 +12,7 @@ import os
 import sqlite3
 from pathlib import Path
 
-from . import bucket, download, listing, packing, pipeline, removal, supabase
+from . import bucket, download, listing, packing, pipeline, removal, repos, supabase
 from .common import ConfigError, OutOfDate, UploadError, say
 from .settings import DATA_VARIABLE, DEFAULT_DATA, RELEASE_1_6
 
@@ -102,6 +102,16 @@ def build_parser() -> argparse.ArgumentParser:
     remove.set_defaults(
         run=lambda a: removal.remove(a.data, a.gists, a.dry_run, a.same_content, a.no_supabase, a.level)
     )
+
+    match = commands.add_parser("repos", help="match the archive's mods to their GitHub repositories")
+    match.add_argument("--top", type=int, default=0, help="only the N most-used mods")
+    match.add_argument("--min-logs", type=int, default=5, help="leave out mods in fewer logs than this")
+    match.add_argument("--search", type=int, default=0, help="search GitHub by title for N unmatched mods")
+    match.add_argument("--max-age", type=int, default=30, help="days a cached answer is reused")
+    match.add_argument("--rps", type=float, default=4.0, help="raw file requests a second")
+    match.add_argument("--logs", type=Path, help="read mod lists from this folder of logs files, not the bucket")
+    match.add_argument("--push", action="store_true", help="upload the table to the bucket")
+    match.set_defaults(run=lambda a: repos.build(a.data, a.logs, a.top, a.min_logs, a.search, a.max_age, a.rps, a.push))
 
     status = commands.add_parser("status", help="counts by state and disk use")
     status.set_defaults(run=lambda a: pipeline.status(a.data))

@@ -30,7 +30,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from . import supabase
-from .common import ConfigError, GiveUp, UploadError, say, week_of
+from .common import ConfigError, GiveUp, NotFound, UploadError, say, week_of
 from .index_db import open_db
 from .settings import ACCOUNT, API, LOG_FILENAME, USER_AGENT, load_env
 
@@ -87,6 +87,8 @@ def api_get(path: str, token: str | None):
                 time.sleep(wait)
             elif 500 <= exc.code < 600:
                 time.sleep(delay)
+            elif exc.code in (404, 409, 410, 451):
+                raise NotFound(f"{path}: {last}") from exc
             else:
                 raise GiveUp(f"{path}: {last}") from exc
         except (urllib.error.URLError, http.client.HTTPException, OSError, ValueError) as exc:

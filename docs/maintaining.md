@@ -27,7 +27,7 @@ Building the archive also needs three things outside the repo:
 | `src/rimworld_logs_db/` | the package |
 | `tests/` | the test suite, which needs no network and no keys |
 | `scripts/` | four checks that run against the real bucket or real packed files |
-| `sql/` | `views.sql` for readers, `supabase-schema.sql` for the Supabase project |
+| `sql/` | `views.sql` and `mod_repos.sql` for readers, `supabase-schema.sql` for the Supabase project |
 | `docs/` | this page, the table and query references, and the architecture diagram |
 | `pyproject.toml`, `uv.lock` | the package's metadata, dependencies and tool settings |
 | `.github/workflows/tests.yml` | the lint and test run GitHub starts on every push |
@@ -44,6 +44,7 @@ The package has one module per step of the pipeline:
 | `supabase.py` | `sync`: the `logs` and `removed_logs` tables |
 | `removal.py` | `remove`: takes one log out |
 | `pipeline.py` | `run`, which chains the steps week by week, and `status` |
+| `repos.py` | `repos`: matches the archive's mods to their GitHub repositories, as the `mod_repos` table |
 
 Five smaller modules support those: `index_db.py` (the local SQLite index), `layout.py` (where files live on disk and in the bucket), `settings.py` (names, defaults and the env file), `common.py` (messages, timestamps and errors) and `cli.py` (the command line).
 
@@ -77,6 +78,7 @@ A bucket created in R2's EU jurisdiction is served only from the `.eu.` host. Th
 | `uv run rimworld-logs-db run --since 2026-05-19` | The same, leaving weeks older than the one containing that date. A restart keeps the same bound. |
 | `uv run rimworld-logs-db remove <gist link>` | Takes one log out of the archive. See below. |
 | `uv run rimworld-logs-db status` | Counts by state, and what is waiting to upload or sync. |
+| `uv run rimworld-logs-db repos --push` | Rebuilds the `mod_repos` table and uploads it. See [repos.md](repos.md). |
 
 `run` chains four steps that also exist as commands of their own, for redoing one by hand: `fetch`, `pack`, `push` and `sync`. Every command resumes where an earlier one stopped. The week still in progress is skipped, because uploads are still arriving for it.
 
@@ -106,6 +108,7 @@ patches/ActivePatches/week=2026-W46/part-000.parquet
 patches/HarmonyPatches/week=2026-W46/part-000.parquet
 patches/HarmonyPatchNamespaces/week=2026-W46/part-000.parquet
 state/index.sqlite
+repos/mod_repos.parquet
 ```
 
 A week normally has one part. A second part appears when logs for that week are fetched later, for example after retrying failed downloads.
@@ -157,7 +160,7 @@ Run `remove` between runs. If a `run` is working on the same week at that moment
 uv run pytest
 ```
 
-The suite is 101 tests and takes about 12 seconds. Three download tests wait out real pauses of two to four seconds each, which is most of that time.
+The suite is 117 tests and takes about 12 seconds. Three download tests wait out real pauses of two to four seconds each, which is most of that time.
 
 No test touches GitHub, R2 or Supabase. A local HTTP server stands in for GitHub's raw file host, another for Supabase's REST interface, and a folder for the bucket. Those fixtures are in `tests/conftest.py`, along with `archive`, which packs six made-up logs into a part for the packing and removal tests to work on.
 
@@ -171,6 +174,7 @@ No test touches GitHub, R2 or Supabase. A local HTTP server stands in for GitHub
 | `test_removal.py` | removing a log on disk, in the bucket and before it was ever listed |
 | `test_pipeline.py` | which week a run takes next, and its date bound |
 | `test_bucket.py` | pushing a part, resuming a push, and refusing an index that is behind the bucket |
+| `test_repos.py` | matching mods to repositories: links, About.xml, the three sources and the cache, against a fake Steam and GitHub |
 | `test_settings.py` | the env file, and where files live |
 | `test_cli.py` | arguments, exit codes and `RESULT` lines |
 

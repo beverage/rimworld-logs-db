@@ -6,12 +6,16 @@ On disk, inside the data folder:
     staging/<week>/<gist id>.txt.gz               a downloaded log, until its week is packed
     shards/week=<week>/part-NNN.parquet           the packed log file, until it is uploaded
     patches/<Table>/week=<week>/part-NNN.parquet  the four patch tables, likewise
+    repos/repos.sqlite                            the `repos` step's cache of Steam and GitHub answers
+    repos/steamDB.json                            RimSort's map of Workshop ids to packageIds
+    repos/mod_repos.parquet                       the mod_repos table, rebuilt whole by each `repos` run
 
 In the bucket:
 
     logs/week=<week>/part-NNN.parquet
     patches/<Table>/week=<week>/part-NNN.parquet
     state/index.sqlite                            a backup of the local index
+    repos/mod_repos.parquet                       the mod_repos table, replaced by `repos --push`
 
 A "shard" names one part: `week=2026-W46/part-000.parquet`. It is the same
 string in every path above.
@@ -24,6 +28,8 @@ from pathlib import Path
 LOGS = "logs"
 PATCH_TABLES = ("HugslibLogs", "ActivePatches", "HarmonyPatches", "HarmonyPatchNamespaces")
 STATE_KEY = "state/index.sqlite"
+REPOS = "repos"
+MOD_REPOS_KEY = "repos/mod_repos.parquet"
 
 
 def staged_path(staging: Path, week: str, gist_id: str) -> Path:

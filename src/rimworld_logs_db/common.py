@@ -20,6 +20,10 @@ class GiveUp(Exception):
     """A request that kept failing after every retry."""
 
 
+class NotFound(GiveUp):
+    """An API path with nothing behind it: missing (404), empty (409), gone (410) or blocked (451)."""
+
+
 class OutOfDate(Exception):
     """The bucket holds parts this index has no record of: another index is building the archive."""
 
