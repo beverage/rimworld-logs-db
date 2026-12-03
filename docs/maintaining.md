@@ -99,6 +99,63 @@ Everything local lives in one data folder, `~/.local/share/rimworld-logs-db` unl
 
 A log is compressed as it arrives and is never written to disk as plain text.
 
+The index's tables, and where their values end up in the bucket's views ([tables.md](tables.md)):
+
+```mermaid
+erDiagram
+  parts ||--o{ gists : "holds"
+  gists ||--o| facts : "parsed into"
+  gists ||--o| removed : "may be"
+  gists {
+    text id PK "gist id, logs.id"
+    text created_at
+    text week
+    integer size
+    text raw_url
+    text uploader
+    text state "pending, fetched, packed, too_large, gone, error, removed"
+    integer http_status
+    integer bytes
+    text sha256
+    integer attempts
+    text fetched_at
+    text shard FK
+    text error
+    integer log_no "logs.hugslib_log_id"
+    integer synced
+  }
+  facts {
+    text id PK
+    text game_version
+    integer game_rev
+    integer mod_count
+    text dlcs
+    integer trimmed
+    integer line_count
+    integer utf8_ok
+  }
+  parts {
+    text shard PK
+    integer logs
+    text uploaded_at
+  }
+  removed {
+    text id PK
+    text removed_at
+    text sha256
+  }
+  patch_ids {
+    integer key PK
+    integer id "HarmonyPatches.HarmonyPatchId"
+  }
+  namespace_ids {
+    text name PK
+    integer id "HarmonyPatchNamespaces.HarmonyPatchNamespaceId"
+  }
+```
+
+`patch_ids` and `namespace_ids` stand alone in the index: they are the dictionaries that number each patch and namespace, and those numbers are the ids in the bucket's patch tables.
+
 ## What it writes to the bucket
 
 ```

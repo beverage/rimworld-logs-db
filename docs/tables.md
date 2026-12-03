@@ -2,6 +2,57 @@
 
 Six views, created by [sql/views.sql](../sql/views.sql). `logs` holds everything about a log. Four hold the Harmony patch list in a compact, joinable form. `mod_repos` maps mods to their GitHub repositories and is described on [a page of its own](repos.md).
 
+```mermaid
+erDiagram
+  logs ||--|| HugslibLogs : "same log"
+  HugslibLogs ||--o{ ActivePatches : "has active"
+  HarmonyPatches ||--o{ ActivePatches : "active in"
+  HarmonyPatchNamespaces ||--o{ HarmonyPatches : "contains"
+  logs {
+    integer hugslib_log_id PK
+    text id "gist id"
+    timestamp created_at
+    text week
+    integer size
+    text uploader
+    text game_version
+    integer game_rev
+    integer mod_count
+    text_list mods
+    text_list dlcs
+    boolean trimmed
+    integer line_count
+    text sha256
+    boolean utf8_ok
+    text text
+  }
+  HugslibLogs {
+    integer HugslibLogId PK
+    text GUID "gist id"
+    timestamp UploadTime
+    text week
+  }
+  ActivePatches {
+    integer HugslibLogId FK
+    integer HarmonyPatchId FK
+    text week
+  }
+  HarmonyPatches {
+    integer HarmonyPatchId PK
+    text Target
+    text Kind
+    integer Priority
+    text Method
+    integer HarmonyPatchNamespaceId FK
+  }
+  HarmonyPatchNamespaces {
+    integer HarmonyPatchNamespaceId PK
+    text Namespace
+  }
+```
+
+The keys show how the views join. Parquet files have no keys, so nothing enforces them.
+
 ## logs
 
 One row per uploaded log.
