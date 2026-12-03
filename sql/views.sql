@@ -1,8 +1,8 @@
 -- Views over the RimWorld Logs DB bucket.
 --
 -- Run this once inside a DuckDB database file. The views are saved in that
--- file, and because each one reads a file pattern, new weeks show up in them
--- without running this again.
+-- file, and because each one reads the bucket's files when queried, new weeks
+-- and a rebuilt mod_repos table show up in them without running this again.
 
 -- One row per uploaded log: the parsed facts, the mod list and the full text.
 CREATE OR REPLACE VIEW logs AS
@@ -28,3 +28,9 @@ FROM read_parquet('s3://hugslib-logs/patches/HarmonyPatches/*/*.parquet', hive_p
 CREATE OR REPLACE VIEW HarmonyPatchNamespaces AS
 SELECT * EXCLUDE (week)
 FROM read_parquet('s3://hugslib-logs/patches/HarmonyPatchNamespaces/*/*.parquet', hive_partitioning = true);
+
+-- One row per mod in the archive and GitHub repository whose About.xml
+-- declares its packageId. See docs/repos.md.
+CREATE OR REPLACE VIEW mod_repos AS
+SELECT *
+FROM read_parquet('s3://hugslib-logs/repos/mod_repos.parquet');

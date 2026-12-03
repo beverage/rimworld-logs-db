@@ -62,7 +62,7 @@ flowchart TB
 
 **Supabase** holds two small tables. `logs` has one row per log with its parsed facts and no text. `removed_logs` is the list of logs taken out on request.
 
-**Readers** run DuckDB on their own machines with a read-only key to the bucket. The five views in [sql/views.sql](../sql/views.sql) read the Parquet files directly.
+**Readers** run DuckDB on their own machines with a read-only key to the bucket. The six views in [sql/views.sql](../sql/views.sql) read the Parquet files directly.
 
 ## What lives where
 

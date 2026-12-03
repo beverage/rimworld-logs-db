@@ -4,14 +4,12 @@
 
 ## Loading it
 
-Once the table is in the bucket, load its view into the same database file as the others:
+[sql/views.sql](../sql/views.sql) creates the `mod_repos` view along with the others. A database file set up before 3 December 2026 does not have it; load the views into it again:
 
 ```
 duckdb rimworld-logs.duckdb
-.read sql/mod_repos.sql
+.read sql/views.sql
 ```
-
-It is a separate file from [sql/views.sql](../sql/views.sql) because DuckDB will not create a view over a file the bucket does not hold yet.
 
 ## Columns
 

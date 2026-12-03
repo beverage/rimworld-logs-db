@@ -27,7 +27,7 @@ Building the archive also needs three things outside the repo:
 | `src/rimworld_logs_db/` | the package |
 | `tests/` | the test suite, which needs no network and no keys |
 | `scripts/` | four checks that run against the real bucket or real packed files |
-| `sql/` | `views.sql` and `mod_repos.sql` for readers, `supabase-schema.sql` for the Supabase project |
+| `sql/` | `views.sql` for readers, `supabase-schema.sql` for the Supabase project |
 | `docs/` | this page, the table and query references, and the architecture diagram |
 | `pyproject.toml`, `uv.lock` | the package's metadata, dependencies and tool settings |
 | `.github/workflows/tests.yml` | the lint and test run GitHub starts on every push |

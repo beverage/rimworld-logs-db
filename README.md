@@ -59,7 +59,7 @@ That query also tells you what the archive currently covers. It grows as older w
 | `HarmonyPatchNamespaces` | namespace | grouping patch methods by the code that owns them |
 | `mod_repos` | mod and repository | finding a mod's source on GitHub, from its packageId |
 
-Every column is described in [docs/tables.md](docs/tables.md), along with what the source logs leave out. `mod_repos` has a page of its own, [docs/repos.md](docs/repos.md), and is loaded from [sql/mod_repos.sql](sql/mod_repos.sql).
+Every column is described in [docs/tables.md](docs/tables.md), along with what the source logs leave out. `mod_repos` has a page of its own, [docs/repos.md](docs/repos.md).
 
 ## Three queries to start with
 

@@ -21,7 +21,7 @@ import duckdb
 from rimworld_logs_db import settings
 
 REPO = Path(__file__).resolve().parents[1]
-DOCS = ("README.md", "docs/tables.md", "docs/queries.md")
+DOCS = ("README.md", "docs/tables.md", "docs/queries.md", "docs/repos.md")
 
 
 def sql_blocks(path: Path) -> list[str]:

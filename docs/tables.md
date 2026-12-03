@@ -1,6 +1,6 @@
 # Tables
 
-Five views, created by [sql/views.sql](../sql/views.sql). `logs` holds everything about a log. The other four hold the Harmony patch list in a compact, joinable form.
+Six views, created by [sql/views.sql](../sql/views.sql). `logs` holds everything about a log. Four hold the Harmony patch list in a compact, joinable form. `mod_repos` maps mods to their GitHub repositories and is described on [a page of its own](repos.md).
 
 ## logs
 
