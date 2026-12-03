@@ -3,8 +3,8 @@
 Anyone can ask for their log to be removed by sending its gist link. Removal
 has to reach everywhere the log is, and has to last:
 
-1. The week's log file, HugslibLogs and ActivePatches are rewritten without
-   the log and uploaded over the old files.
+1. The week's log file, modlists, HugslibLogs and ActivePatches are
+   rewritten without the log and uploaded over the old files.
 2. Its row is deleted from the Supabase `logs` table.
 3. Its id and content hash go on the removed list, in Supabase and in the
    local index. Listing refuses that id from then on, and a download with
@@ -29,7 +29,7 @@ import pyarrow.parquet as pq
 from . import bucket, supabase
 from .common import now_iso, say
 from .index_db import open_db
-from .layout import LOGS, bucket_key, part_paths, staged_path
+from .layout import LOGS, MODLISTS, bucket_key, part_paths, staged_path
 from .packing import ACTIVE_PATCHES_ENCODING
 from .settings import load_env
 
@@ -104,7 +104,11 @@ class Removal:
             self.record(gist_id, sha256, was_packed=state == "packed", shard=shard)
 
     def rewrite_part(self, gist_id: str, shard: str, log_no: int) -> None:
-        """Rewrite the three files of a part that hold the log's rows, in the bucket or on disk."""
+        """Rewrite the four files of a part that hold the log's rows, in the bucket or on disk.
+
+        A part uploaded before modlists files existed has none in the bucket
+        until the backfill reaches it, and is left without one.
+        """
         uploaded = self.con.execute("SELECT uploaded_at FROM parts WHERE shard = ?", (shard,)).fetchone()
         in_bucket = bool(uploaded and uploaded[0])
         if in_bucket and self.client is None:
@@ -114,6 +118,7 @@ class Removal:
         local = part_paths(self.data, shard)
         targets = {
             LOGS: ("id", gist_id, {}),
+            MODLISTS: ("hugslib_log_id", log_no, {}),
             "HugslibLogs": ("HugslibLogId", log_no, {}),
             "ActivePatches": ("HugslibLogId", log_no, ACTIVE_PATCHES_ENCODING),
         }
@@ -121,6 +126,13 @@ class Removal:
         work.mkdir(parents=True, exist_ok=True)
         for table, (column, value, options) in targets.items():
             key = bucket_key(table, shard)
+            if (
+                in_bucket
+                and table == MODLISTS
+                and bucket.stored_size(self.client, self.settings()["R2_BUCKET"], key) is None
+            ):
+                say(f"  {key}: not in the bucket yet, nothing to rewrite")
+                continue
             source = work / key.replace("/", "_") if in_bucket else local[table]
             rewritten = source.with_name(source.name + ".new")
             if in_bucket:

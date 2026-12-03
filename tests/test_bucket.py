@@ -28,7 +28,7 @@ def unpushed(con) -> int:
 
 
 def test_a_push_never_replaces_a_part_another_index_wrote(archive, folder_bucket):
-    # The third of the five files, so the check has to run before the first two are sent.
+    # The fourth of the six files, so the check has to run before the first three are sent.
     taken = bucket_key("ActivePatches", archive.shard)
     put(folder_bucket, taken, THEIRS)
     with pytest.raises(UploadError, match="not the file this index packed"):
@@ -44,8 +44,17 @@ def test_a_push_that_was_cut_short_picks_up_where_it_stopped(archive, folder_buc
     put(folder_bucket, bucket_key("logs", archive.shard), archive.paths["logs"].read_bytes())
     pushed, sent = bucket.push_parts(archive.con, archive.data, folder_bucket, BUCKET, keep_local=False)
     assert (pushed, sent) == (1, sum(sizes.values()) - sizes["logs"])
-    assert len(objects(folder_bucket)) == 5
+    assert len(objects(folder_bucket)) == 6
     assert unpushed(archive.con) == 0
+
+
+def test_a_part_missing_a_file_on_disk_is_refused_whole(archive, folder_bucket):
+    # A part packed before modlists files existed has five files on disk.
+    archive.paths["modlists"].unlink()
+    with pytest.raises(UploadError, match="not all its files are on disk; missing: modlists[.]"):
+        bucket.push_parts(archive.con, archive.data, folder_bucket, BUCKET, keep_local=False)
+    assert objects(folder_bucket) == []
+    assert unpushed(archive.con) == 1
 
 
 def test_an_index_that_knows_every_part_in_the_bucket_may_write(archive, folder_bucket):

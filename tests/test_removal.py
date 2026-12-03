@@ -69,6 +69,11 @@ def test_a_removed_log_is_gone_from_the_log_file(without_a):
     assert column(without_a.paths["logs"], "id") == [ids.B, ids.C, ids.D, ids.E, ids.F]
 
 
+def test_a_removed_log_is_gone_from_modlists(without_a):
+    assert without_a.log_a not in column(without_a.paths["modlists"], "hugslib_log_id")
+    assert len(column(without_a.paths["modlists"], "mods")) == 5
+
+
 def test_a_removed_log_is_gone_from_the_patch_tables(without_a):
     assert without_a.log_a not in column(without_a.paths["HugslibLogs"], "HugslibLogId")
     active = column(without_a.paths["ActivePatches"], "HugslibLogId")
@@ -152,7 +157,7 @@ def uploaded(archive, folder_bucket):
 
 
 def test_a_pushed_part_leaves_nothing_on_disk(uploaded):
-    folders = [uploaded.data / name for name in ("staging", "shards", "patches")]
+    folders = [uploaded.data / name for name in ("staging", "shards", "modlists", "patches")]
     assert [path for folder in folders for path in folder.rglob("*") if path.is_file()] == []
     assert all((uploaded.bucket / bucket_key(table, uploaded.shard)).is_file() for table in uploaded.paths)
 
@@ -162,10 +167,21 @@ def test_removal_rewrites_the_files_in_the_bucket(uploaded):
     gone = {uploaded.log_no(ids.D), uploaded.log_no(ids.E)}
     assert removal.remove(uploaded.data, [ids.D], same_content=True, level=3) == 0
     assert column(uploaded.bucket / bucket_key("logs", shard), "id") == [ids.A, ids.B, ids.C, ids.F]
+    assert gone.isdisjoint(column(uploaded.bucket / bucket_key("modlists", shard), "hugslib_log_id"))
     assert gone.isdisjoint(column(uploaded.bucket / bucket_key("HugslibLogs", shard), "HugslibLogId"))
     active = column(uploaded.bucket / bucket_key("ActivePatches", shard), "HugslibLogId")
     assert gone.isdisjoint(active)
     assert len(active) == 12
+
+
+def test_a_part_in_the_bucket_without_a_modlists_file_is_rewritten_without_one(uploaded, capsys):
+    # A part uploaded before modlists files existed, which the backfill has not reached.
+    listed = uploaded.bucket / bucket_key("modlists", uploaded.shard)
+    listed.unlink()
+    assert removal.remove(uploaded.data, [uploaded.ids.A], level=3) == 0
+    assert "not in the bucket yet" in capsys.readouterr().err
+    assert not listed.exists()
+    assert uploaded.ids.A not in column(uploaded.bucket / bucket_key("logs", uploaded.shard), "id")
 
 
 def test_removal_from_the_bucket_backs_up_the_index_and_cleans_up(uploaded):

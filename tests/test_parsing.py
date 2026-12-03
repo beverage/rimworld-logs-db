@@ -46,6 +46,17 @@ def test_mod_list_takes_the_package_id_even_when_the_name_has_parentheses():
     ]
 
 
+def test_each_mod_keeps_the_name_printed_before_its_package_id():
+    packages, names = parsing.loaded_mods(LOG)
+    assert names == ["Harmony", "Core", "Odyssey", "Royalty", "Yayo's Animation (Continued)", "Odd (v2): Name"]
+    assert packages == parsing.parse_log(LOG)["mods"]
+    assert parsing.parse_log(LOG)["mod_names"] == names
+
+
+def test_a_log_without_a_mod_block_has_no_mods_and_no_names():
+    assert parsing.loaded_mods("Log file contents:\nRimWorld 1.6.4871 rev1\n") == ([], [])
+
+
 def test_mod_list_stops_at_the_blank_line():
     assert "should.not.count" not in parsing.parse_log(LOG)["mods"]
 

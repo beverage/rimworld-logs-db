@@ -5,6 +5,7 @@ On disk, inside the data folder:
     index.sqlite                                  the local index
     staging/<week>/<gist id>.txt.gz               a downloaded log, until its week is packed
     shards/week=<week>/part-NNN.parquet           the packed log file, until it is uploaded
+    modlists/week=<week>/part-NNN.parquet         the part's mod lists without the text, likewise
     patches/<Table>/week=<week>/part-NNN.parquet  the four patch tables, likewise
     repos/repos.sqlite                            the `repos` step's cache of Steam and GitHub answers
     repos/steamDB.json                            RimSort's map of Workshop ids to packageIds
@@ -13,6 +14,7 @@ On disk, inside the data folder:
 In the bucket:
 
     logs/week=<week>/part-NNN.parquet
+    modlists/week=<week>/part-NNN.parquet
     patches/<Table>/week=<week>/part-NNN.parquet
     state/index.sqlite                            a backup of the local index
     repos/mod_repos.parquet                       the mod_repos table, replaced by `repos --push`
@@ -26,7 +28,9 @@ from __future__ import annotations
 from pathlib import Path
 
 LOGS = "logs"
+MODLISTS = "modlists"
 PATCH_TABLES = ("HugslibLogs", "ActivePatches", "HarmonyPatches", "HarmonyPatchNamespaces")
+PART_TABLES = (LOGS, MODLISTS, *PATCH_TABLES)
 STATE_KEY = "state/index.sqlite"
 REPOS = "repos"
 MOD_REPOS_KEY = "repos/mod_repos.parquet"
@@ -38,15 +42,19 @@ def staged_path(staging: Path, week: str, gist_id: str) -> Path:
 
 
 def part_paths(data: Path, shard: str) -> dict[str, Path]:
-    """The five files of a part on disk, by table name."""
-    return {LOGS: data / "shards" / shard, **{name: data / "patches" / name / shard for name in PATCH_TABLES}}
+    """The six files of a part on disk, by table name."""
+    return {
+        LOGS: data / "shards" / shard,
+        MODLISTS: data / "modlists" / shard,
+        **{name: data / "patches" / name / shard for name in PATCH_TABLES},
+    }
 
 
 def bucket_key(table: str, shard: str) -> str:
     """The bucket key of one table's file in a part."""
-    return f"logs/{shard}" if table == LOGS else f"patches/{table}/{shard}"
+    return f"{table}/{shard}" if table in (LOGS, MODLISTS) else f"patches/{table}/{shard}"
 
 
 def part_files(data: Path, shard: str) -> dict[str, Path]:
-    """Bucket key to local file, for the five files of a part."""
+    """Bucket key to local file, for the six files of a part."""
     return {bucket_key(table, shard): path for table, path in part_paths(data, shard).items()}

@@ -26,7 +26,7 @@ Building the archive also needs three things outside the repo:
 |---|---|
 | `src/rimworld_logs_db/` | the package |
 | `tests/` | the test suite, which needs no network and no keys |
-| `scripts/` | four checks that run against the real bucket or real packed files |
+| `scripts/` | four checks that run against the real bucket or real packed files, and the one-time modlists backfill |
 | `sql/` | `views.sql` for readers, `supabase-schema.sql` for the Supabase project |
 | `docs/` | this page, the table and query references, and the architecture diagram |
 | `pyproject.toml`, `uv.lock` | the package's metadata, dependencies and tool settings |
@@ -45,6 +45,7 @@ The package has one module per step of the pipeline:
 | `removal.py` | `remove`: takes one log out |
 | `pipeline.py` | `run`, which chains the steps week by week, and `status` |
 | `repos.py` | `repos`: matches the archive's mods to their GitHub repositories, as the `mod_repos` table |
+| `backfill.py` | gives each part uploaded before modlists files existed its modlists file, run once by `scripts/backfill_modlists.py` |
 
 Five smaller modules support those: `index_db.py` (the local SQLite index), `layout.py` (where files live on disk and in the bucket), `settings.py` (names, defaults and the env file), `common.py` (messages, timestamps and errors) and `cli.py` (the command line).
 
@@ -95,7 +96,7 @@ A bucket created in R2's EU jurisdiction is served only from the `.eu.` host. Th
 Everything local lives in one data folder, `~/.local/share/rimworld-logs-db` unless `--data` or `RIMWORLD_LOGS_DB_DATA` says otherwise.
 
 - `index.sqlite` is the working state: every gist, how far it has got, and the dictionary that gives each Harmony patch its number. `run` copies it to `state/index.sqlite` in the bucket every eight weeks and when it finishes.
-- `staging/`, `shards/` and `patches/` hold one week while it is being processed. After the upload is checked against the file sizes, they are deleted.
+- `staging/`, `shards/`, `modlists/` and `patches/` hold one week while it is being processed. After the upload is checked against the file sizes, they are deleted.
 
 A log is compressed as it arrives and is never written to disk as plain text.
 
@@ -160,6 +161,7 @@ erDiagram
 
 ```
 logs/week=2026-W46/part-000.parquet
+modlists/week=2026-W46/part-000.parquet
 patches/HugslibLogs/week=2026-W46/part-000.parquet
 patches/ActivePatches/week=2026-W46/part-000.parquet
 patches/HarmonyPatches/week=2026-W46/part-000.parquet
@@ -169,6 +171,19 @@ repos/mod_repos.parquet
 ```
 
 A week normally has one part. A second part appears when logs for that week are fetched later, for example after retrying failed downloads.
+
+`modlists` repeats each log's mod list, DLC, game version and upload time from `logs`, adds the name each mod was printed under, and leaves out the text. `logs` keeps 64 logs to a row group, so a text search can skip to the logs it wants, and that cuts its `mods` column into about 4,000 pieces, each a request of its own. `modlists` keeps up to 2,048 logs to a row group, so reading every mod list takes about 250 requests.
+
+## Giving old parts a modlists file
+
+Parts packed before modlists files existed have five files. `scripts/backfill_modlists.py` builds each one's from its logs file in the bucket, reading the mods' names from the log text again, and uploads it. It reads about 8.9 GB once and writes nothing larger than one modlists file to disk. Running it again skips the parts that have one.
+
+1. Stop the run and let it exit. Check with `status` that no part is waiting to upload: a part packed by the old code has five files on disk, and `push` refuses a part with a file missing.
+2. Deploy the new code.
+3. `uv run python scripts/backfill_modlists.py`. It ends with `RESULT backfill ok`, or stops without uploading the part it was on.
+4. `uv run python scripts/check_bucket.py`, which checks that every part has its six files and that both files of a part list the same logs with the same mods.
+
+Never run it at the same time as `remove`. A log removed after the backfill read its part and before it uploaded the file would be back in that part's modlists file. A part the backfill has not reached yet has no modlists file to rewrite, and `remove` says so and goes on.
 
 ## One machine builds the archive
 
@@ -196,7 +211,7 @@ uv run rimworld-logs-db remove https://gist.github.com/HugsLibRecordKeeper/<gist
 
 The dry run downloads the week's files, reports how many rows would go, and changes nothing. The real run then does four things:
 
-1. Rewrites three of that week's files without the log: the log file, `HugslibLogs` and `ActivePatches`. Each is uploaded over the old one and its stored size is checked.
+1. Rewrites four of that week's files without the log: the log file, `modlists`, `HugslibLogs` and `ActivePatches`. Each is uploaded over the old one and its stored size is checked.
 2. Deletes the log's row from the Supabase table.
 3. Adds the gist id and the log's content hash to the `removed_logs` table in Supabase, and to the local index. This works for a log the index has not reached yet.
 4. Copies the updated index to the bucket.
@@ -217,20 +232,21 @@ Run `remove` between runs. If a `run` is working on the same week at that moment
 uv run pytest
 ```
 
-The suite is 129 tests and takes about 12 seconds. Three download tests wait out real pauses of two to four seconds each, which is most of that time.
+The suite is 143 tests and takes about 13 seconds. Three download tests wait out real pauses of two to four seconds each, which is most of that time.
 
 No test touches GitHub, R2 or Supabase. A local HTTP server stands in for GitHub's raw file host, another for Supabase's REST interface, and a folder for the bucket. Those fixtures are in `tests/conftest.py`, along with `archive`, which packs six made-up logs into a part for the packing and removal tests to work on.
 
 | File | Covers |
 |---|---|
-| `test_parsing.py` | the mod list, game version and Harmony patch parsers |
+| `test_parsing.py` | the mod list and the mods' names, the game version and the Harmony patch parsers |
 | `test_listing.py` | turning a page of the gist list into index rows |
 | `test_download.py` | one download: success, a short body, refusals, retries, the removed list |
-| `test_packing.py` | the five Parquet files of a part, and the patch numbering |
+| `test_packing.py` | the six Parquet files of a part, the size of modlists' row groups, and the patch numbering |
+| `test_backfill.py` | building an old part's modlists file from its logs file, and what stops it |
 | `test_supabase.py` | upserting log rows, and merging the removed list both ways |
 | `test_removal.py` | removing a log on disk, in the bucket and before it was ever listed |
 | `test_pipeline.py` | which week a run takes next, and its date bound |
-| `test_bucket.py` | pushing a part, resuming a push, and refusing an index that is behind the bucket |
+| `test_bucket.py` | pushing a part, resuming a push, and refusing an index that is behind the bucket or a part with a file missing |
 | `test_repos.py` | matching mods to repositories: links, About.xml, the four sources, the fork and root rules, licenses and the cache, against a fake Steam and GitHub |
 | `test_settings.py` | the env file, and where files live |
 | `test_cli.py` | arguments, exit codes and `RESULT` lines |
@@ -246,8 +262,8 @@ The scripts in `scripts/` read real data, so they are run by hand and are not pa
 | Script | Needs | What it proves |
 |---|---|---|
 | `uv run python scripts/check_credentials.py` | the env file | The R2 token can list, write, read and delete; the Supabase table answers. |
-| `uv run python scripts/check_packed.py` | packed files on disk | Every log's patch set rebuilds exactly from the four patch tables. |
-| `uv run python scripts/check_bucket.py` | the env file and the index | The bucket holds every uploaded part, and its row counts match the index. |
+| `uv run python scripts/check_packed.py` | packed files on disk | Every log's patch set rebuilds exactly from the four patch tables, and its modlists row matches its log. |
+| `uv run python scripts/check_bucket.py` | the env file and the index | The bucket holds all six files of every uploaded part, its row counts match the index, and each part's two mod lists agree. |
 | `uv run python scripts/check_docs.py` | the env file | Every SQL block in the docs runs against the bucket, from a fresh setup. |
 
 `check_packed.py` needs a week's files before they are uploaded: pack with `--keep-staging` and run it before `push`.

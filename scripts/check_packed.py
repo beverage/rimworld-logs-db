@@ -1,8 +1,10 @@
-"""Check packed patch tables on disk against the log text they came from. Aggregates only.
+"""Check packed patch tables and mod lists on disk against the log text they came from. Aggregates only.
 
 Rebuilds every log's patch set from the four tables and compares it with a
-fresh parse of the log text. It needs the packed files, so pack with
---keep-staging and check before pushing, or run it on files pulled back down.
+fresh parse of the log text, and compares every log's modlists row with its
+row in the log file and with the mod names in its text. It needs the packed
+files, so pack with --keep-staging and check before pushing, or run it on
+files pulled back down.
 
 Run:  uv run python scripts/check_packed.py [data folder]
 """
@@ -15,7 +17,7 @@ from pathlib import Path
 import duckdb
 import pyarrow.parquet as pq
 
-from rimworld_logs_db import parsing, settings
+from rimworld_logs_db import packing, parsing, settings
 from rimworld_logs_db.layout import PATCH_TABLES
 
 failed = []
@@ -71,28 +73,54 @@ def main() -> int:
     repeated = active_rows - sum(len(v) for v in active.values())
     check("ActivePatches has no repeated pair", repeated == 0, f"{active_rows} rows")
 
+    # The mod lists.
+    listed, modlist_rows, largest_group = {}, 0, 0
+    for path in sorted(glob.glob(f"{root}/modlists/*/*.parquet")):
+        file = pq.ParquetFile(path)
+        modlist_rows += file.metadata.num_rows
+        groups = [file.metadata.row_group(i).num_rows for i in range(file.num_row_groups)]
+        largest_group = max([largest_group, *groups])
+        for row in file.read().to_pylist():
+            listed[row["hugslib_log_id"]] = row
+
     # The logs.
     log_guid = {}
     for path in parts("HugslibLogs"):
         for row in pq.read_table(path).to_pylist():
             log_guid[row["HugslibLogId"]] = row["GUID"]
-    logs = mismatched = wrong_guid = expected_rows = 0
+    logs = mismatched = wrong_guid = expected_rows = wrong_list = 0
+    shared = ["created_at", "game_version", "mod_count", "dlcs", "mods"]
     for path in sorted(glob.glob(f"{root}/shards/*/*.parquet")):
-        table = pq.read_table(path, columns=["hugslib_log_id", "id", "text"])
-        for log_no, gist_id, text in zip(
-            table["hugslib_log_id"].to_pylist(), table["id"].to_pylist(), table["text"].to_pylist(), strict=True
-        ):
+        for row in pq.read_table(path, columns=["hugslib_log_id", "id", "text", *shared]).to_pylist():
             logs += 1
+            log_no, text = row["hugslib_log_id"], row["text"]
             expect = set(parsing.parse_patches(text))
             expected_rows += len(expect)
             got = {patches[p] for p in active.get(log_no, ())}
             mismatched += expect != got
-            wrong_guid += log_guid.get(log_no) != gist_id
+            wrong_guid += log_guid.get(log_no) != row["id"]
+            entry = listed.get(log_no)
+            wrong_list += (
+                entry is None
+                or any(entry[name] != row[name] for name in shared)
+                or entry["mod_names"] != parsing.loaded_mods(text)[1]
+            )
     check(
         "every log's patches rebuild exactly from the tables", mismatched == 0, f"{logs} logs, {mismatched} mismatched"
     )
     check("HugslibLogs matches the log files", wrong_guid == 0 and len(log_guid) == logs, f"{len(log_guid)} rows")
     check("row count equals the parser's count", active_rows == expected_rows, f"{expected_rows}")
+    check("modlists holds one row per log", modlist_rows == len(listed) == logs, f"{modlist_rows} rows")
+    check(
+        "every log's modlists row matches its log file, with the names its text prints",
+        wrong_list == 0,
+        f"{wrong_list} differ",
+    )
+    check(
+        f"modlists row groups hold at most {packing.MODLIST_GROUP_LOGS} logs",
+        largest_group <= packing.MODLIST_GROUP_LOGS,
+        f"largest {largest_group}",
+    )
 
     print(
         f"-- files: ActivePatches {len(parts('ActivePatches'))} parts, {size('ActivePatches')} bytes,"

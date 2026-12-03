@@ -1,7 +1,7 @@
 """push: upload a packed part to the R2 bucket and drop the local copy.
 
 The machine that builds the archive has no room to keep it, so it is a
-pass-through. A part's five files go to the bucket, each stored size is
+pass-through. A part's six files go to the bucket, each stored size is
 checked against the file, and only then are the local copies deleted.
 
 The bucket is S3-compatible. A bucket created in R2's EU jurisdiction is
@@ -20,9 +20,11 @@ from __future__ import annotations
 
 import contextlib
 import sqlite3
+import urllib.parse
 from pathlib import Path
 
 import boto3
+import pyarrow.fs as pafs
 from botocore.config import Config
 from botocore.exceptions import ClientError
 
@@ -50,6 +52,23 @@ def r2_client(env: dict[str, str]):
             response_checksum_validation="when_required",
             retries={"max_attempts": 5, "mode": "standard"},
         ),
+    )
+
+
+def arrow_filesystem(env: dict[str, str]) -> pafs.S3FileSystem:
+    """The bucket as a pyarrow filesystem, for reading a file's row groups without downloading it.
+
+    Paths on it are "<bucket>/<key>".
+    """
+    require(env, R2_KEYS)
+    endpoint = urllib.parse.urlsplit(env["R2_ENDPOINT"])
+    return pafs.S3FileSystem(
+        access_key=env["R2_ACCESS_KEY_ID"],
+        secret_key=env["R2_SECRET_ACCESS_KEY"],
+        endpoint_override=endpoint.netloc,
+        scheme=endpoint.scheme or "https",
+        region="auto",
+        retry_strategy=pafs.AwsStandardS3RetryStrategy(max_attempts=10),
     )
 
 
@@ -124,7 +143,13 @@ def push_parts(con: sqlite3.Connection, data: Path, client, bucket: str, keep_lo
     pushed = sent = 0
     for (shard,) in con.execute("SELECT shard FROM parts WHERE uploaded_at IS NULL ORDER BY shard").fetchall():
         files = part_files(data, shard)
-        # All five keys are checked before any file is sent, so a part is refused whole.
+        missing = [key.split("/week=")[0] for key, path in files.items() if not path.is_file()]
+        if missing:
+            raise UploadError(
+                f"{shard} is packed, but not all its files are on disk; missing: {', '.join(missing)}."
+                " Nothing of it was sent."
+            )
+        # Every key is checked before any file is sent, so a part is refused whole.
         to_send = {key: path for key, path in files.items() if not already_stored(client, bucket, path, key)}
         for key, path in to_send.items():
             sent += upload_checked(client, bucket, path, key)

@@ -1,9 +1,10 @@
 """pack: write a finished week of staged logs as Parquet.
 
-A week with nothing left to download becomes one part: five Parquet files
+A week with nothing left to download becomes one part: six Parquet files
 written together.
 
     logs                     one row per log: its text and the facts parsed from it
+    modlists                 one row per log: its mod list and the mods' names, without the text
     HugslibLogs              one row per log, in the shape the patch tables join to
     ActivePatches            one row per log and Harmony patch active in it
     HarmonyPatches           one row per distinct patch, first seen in this part
@@ -16,7 +17,13 @@ is a small number handed out the first time the patch is seen, and never
 changed. The index keeps that dictionary, and a part lists only the patches
 it introduced, so the dictionary tables grow by appending.
 
-The five files are written under temporary names and renamed together once
+`logs` is written in row groups of 64 logs, so a text search can skip to the
+logs it wants. That splits its small columns into thousands of pieces, and a
+reader pays a request for each, so the mod lists are written again in
+`modlists`, in row groups of 2,048 logs: a scan of every mod list then makes
+about 250 requests instead of about 4,000.
+
+The six files are written under temporary names and renamed together once
 their row counts check out. The part's number comes from the index, not from
 what is on disk, so a part left behind by a crashed run is overwritten rather
 than duplicated.
@@ -36,7 +43,7 @@ import pyarrow.parquet as pq
 
 from .common import now_iso, parse_time, say, week_of
 from .index_db import open_db
-from .layout import LOGS, PATCH_TABLES, part_paths, staged_path
+from .layout import LOGS, MODLISTS, PATCH_TABLES, part_paths, staged_path
 from .parsing import Patch, decode, namespace_of, parse_log, parse_patches, patch_key
 
 # Sorted ids delta-encode to a fraction of a byte a row; a dictionary would undo that.
@@ -48,6 +55,8 @@ ACTIVE_PATCHES_ENCODING = {
 # A batch is written as one row group, so a reader can skip to the logs it wants.
 BATCH_LOGS = 64
 BATCH_BYTES = 64 << 20
+# The modlists file's row groups: few enough for a quick scan, small enough to hold on the Pi.
+MODLIST_GROUP_LOGS = 2048
 
 TIMESTAMP = pa.timestamp("s", tz="UTC")
 SCHEMAS = {
@@ -70,6 +79,17 @@ SCHEMAS = {
             ("text", pa.large_string()),
         ]
     ),
+    MODLISTS: pa.schema(
+        [
+            ("hugslib_log_id", pa.int32()),
+            ("created_at", TIMESTAMP),
+            ("game_version", pa.string()),
+            ("mod_count", pa.int32()),
+            ("dlcs", pa.list_(pa.string())),
+            ("mods", pa.list_(pa.string())),
+            ("mod_names", pa.list_(pa.string())),
+        ]
+    ),
     "HugslibLogs": pa.schema([("HugslibLogId", pa.int32()), ("GUID", pa.string()), ("UploadTime", TIMESTAMP)]),
     "ActivePatches": pa.schema([("HugslibLogId", pa.int32()), ("HarmonyPatchId", pa.int32())]),
     "HarmonyPatches": pa.schema(
@@ -87,6 +107,38 @@ SCHEMAS = {
 
 # One log on its way into a batch: its row for the logs table, and its parsed patches.
 PendingLog = tuple[dict, list[Patch]]
+
+
+def parquet_writer(path: Path, name: str, level: int) -> pq.ParquetWriter:
+    """A writer for one table's file, with that table's schema and encoding, zstd at `level`."""
+    options = ACTIVE_PATCHES_ENCODING if name == "ActivePatches" else {}
+    return pq.ParquetWriter(path, SCHEMAS[name], compression="zstd", compression_level=level, **options)
+
+
+class ModlistWriter:
+    """Writes modlists rows in row groups of MODLIST_GROUP_LOGS logs, and what is left over at close."""
+
+    def __init__(self, writer: pq.ParquetWriter) -> None:
+        self.writer = writer
+        self.waiting: list[pa.Table] = []
+
+    def add(self, rows: pa.Table) -> None:
+        self.waiting.append(rows)
+        if sum(table.num_rows for table in self.waiting) >= MODLIST_GROUP_LOGS:
+            self.write(final=False)
+
+    def close(self) -> None:
+        self.write(final=True)
+
+    def write(self, final: bool) -> None:
+        if not self.waiting:
+            return
+        table = pa.concat_tables(self.waiting)
+        while table.num_rows >= MODLIST_GROUP_LOGS or (final and table.num_rows):
+            # One call writes one row group, however many chunks the slice spans.
+            self.writer.write_table(table.slice(0, MODLIST_GROUP_LOGS))
+            table = table.slice(MODLIST_GROUP_LOGS)
+        self.waiting = [table] if table.num_rows else []
 
 
 class PatchDictionary:
@@ -169,7 +221,7 @@ class PatchDictionary:
 
 
 class PartWriter:
-    """The five files of one part, written under temporary names and published together."""
+    """The six files of one part, written under temporary names and published together."""
 
     def __init__(self, outputs: dict[str, Path], level: int) -> None:
         self.outputs = outputs
@@ -179,19 +231,16 @@ class PartWriter:
         self.writers = {}
         for name, path in outputs.items():
             path.parent.mkdir(parents=True, exist_ok=True)
-            options = ACTIVE_PATCHES_ENCODING if name == "ActivePatches" else {}
-            self.writers[name] = self.stack.enter_context(
-                pq.ParquetWriter(
-                    self.temps[name], SCHEMAS[name], compression="zstd", compression_level=level, **options
-                )
-            )
+            self.writers[name] = self.stack.enter_context(parquet_writer(self.temps[name], name, level))
+        self.modlists = ModlistWriter(self.writers[MODLISTS])
 
     def write_rows(self, name: str, rows: list[dict]) -> None:
         self.writers[name].write_table(pa.Table.from_pylist(rows, schema=SCHEMAS[name]))
 
     def write_batch(self, logs: list[PendingLog], dictionary: PatchDictionary) -> None:
-        """Write one batch of logs as a row group in every table."""
+        """Write one batch of logs as a row group in every table but modlists, which gathers them."""
         self.write_rows(LOGS, [row for row, _ in logs])
+        self.modlists.add(pa.Table.from_pylist([row for row, _ in logs], schema=SCHEMAS[MODLISTS]))
         self.write_rows(
             "HugslibLogs",
             [
@@ -223,7 +272,10 @@ class PartWriter:
         self.patch_rows += len(patch_column)
 
     def close(self) -> None:
-        self.stack.close()
+        try:
+            self.modlists.close()
+        finally:
+            self.stack.close()
 
     def rows_written(self, name: str) -> int:
         return pq.ParquetFile(self.temps[name]).metadata.num_rows
@@ -246,6 +298,7 @@ class Packed:
     text_bytes: int = 0
     patch_rows: int = 0
     logs_file_bytes: int = 0
+    modlists_file_bytes: int = 0
     patch_file_bytes: int = 0
     failed: bool = False
 
@@ -325,13 +378,14 @@ class Packer:
             writer.discard()
             con.commit()
             return result
-        written, active = writer.rows_written(LOGS), writer.rows_written("ActivePatches")
-        if written != len(done) or active != writer.patch_rows:
+        written, listed = writer.rows_written(LOGS), writer.rows_written(MODLISTS)
+        active = writer.rows_written("ActivePatches")
+        if written != len(done) or listed != len(done) or active != writer.patch_rows:
             con.rollback()
             writer.discard()
             say(
-                f"{week}: wrote {written} log rows for {len(done)} logs and {active} patch rows"
-                f" for {writer.patch_rows}, leaving the week staged"
+                f"{week}: wrote {written} log rows and {listed} modlists rows for {len(done)} logs,"
+                f" and {active} patch rows for {writer.patch_rows}, leaving the week staged"
             )
             result.failed = True
             return result
@@ -352,9 +406,11 @@ class Packer:
 
         result.logs, result.patch_rows = len(done), writer.patch_rows
         result.logs_file_bytes = outputs[LOGS].stat().st_size
+        result.modlists_file_bytes = outputs[MODLISTS].stat().st_size
         result.patch_file_bytes = sum(outputs[name].stat().st_size for name in PATCH_TABLES)
         say(
-            f"  {week}: {result.logs} logs -> {shard} ({result.logs_file_bytes / 1e6:.1f} MB),"
+            f"  {week}: {result.logs} logs -> {shard} ({result.logs_file_bytes / 1e6:.1f} MB,"
+            f" mod lists {result.modlists_file_bytes / 1e6:.1f} MB),"
             f" {result.patch_rows} patch rows ({result.patch_file_bytes / 1e6:.1f} MB)"
         )
         return result
@@ -398,11 +454,13 @@ def pack(
             total.logs += result.logs
             total.patch_rows += result.patch_rows
             total.logs_file_bytes += result.logs_file_bytes
+            total.modlists_file_bytes += result.modlists_file_bytes
             total.patch_file_bytes += result.patch_file_bytes
 
     print(
         f"RESULT pack ok weeks={packed_weeks} logs={total.logs} skipped_weeks={skipped} missing={total.missing}"
         f" text_mb={total.text_bytes / 1e6:.1f} parquet_mb={total.logs_file_bytes / 1e6:.1f}"
+        f" modlists_mb={total.modlists_file_bytes / 1e6:.1f}"
         f" patch_rows={total.patch_rows} new_patches={packer.dictionary.new_patches}"
         f" patches_mb={total.patch_file_bytes / 1e6:.1f} key_collisions={packer.dictionary.collisions}"
     )

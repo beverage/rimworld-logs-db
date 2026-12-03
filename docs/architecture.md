@@ -58,7 +58,7 @@ flowchart TB
 
 **The puller** is the Python package in [src/rimworld_logs_db](../src/rimworld_logs_db), which the maintainer runs as the `rimworld-logs-db` command. It works a week at a time: download that week's logs, pack them into Parquet, upload, delete the local copy. Its working state is a single SQLite file. [maintaining.md](maintaining.md) maps each step to its module.
 
-**The R2 bucket** holds the data: one log file and four patch-table files per upload week, plus a backup of the puller's SQLite file. It is private, and Cloudflare does not charge for reads.
+**The R2 bucket** holds the data: per upload week, one log file, one file of mod lists without the text, and four patch-table files, plus a backup of the puller's SQLite file. It is private, and Cloudflare does not charge for reads.
 
 **Supabase** holds two small tables. `logs` has one row per log with its parsed facts and no text. `removed_logs` is the list of logs taken out on request.
 

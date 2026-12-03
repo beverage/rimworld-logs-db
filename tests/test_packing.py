@@ -1,10 +1,15 @@
-"""Packing a week of staged logs into the five Parquet files."""
+"""Packing a week of staged logs into the six Parquet files."""
 
 from collections import Counter
 
 import pyarrow.parquet as pq
 
 from rimworld_logs_db import layout, packing, parsing
+
+
+def group_sizes(path) -> list[int]:
+    metadata = pq.ParquetFile(path).metadata
+    return [metadata.row_group(i).num_rows for i in range(metadata.num_row_groups)]
 
 
 def column(path, name: str) -> list:
@@ -15,7 +20,7 @@ def state_of(con, gist_id: str) -> str:
     return con.execute("SELECT state FROM gists WHERE id = ?", (gist_id,)).fetchone()[0]
 
 
-def test_a_week_becomes_five_files_and_leaves_staging(archive):
+def test_a_week_becomes_six_files_and_leaves_staging(archive):
     assert all(path.is_file() for path in archive.paths.values())
     assert not (archive.data / "staging" / archive.week).exists()
     assert list(archive.data.rglob("*.tmp")) == []
@@ -33,6 +38,36 @@ def test_a_log_row_holds_the_text_and_the_facts_read_off_it(archive):
     assert row["sha256"] == archive.hashes[archive.ids.A]
     assert row["mods"] == ["Ludeon.RimWorld", "author.mod1"]
     assert (row["game_version"], row["game_rev"], row["mod_count"], row["trimmed"]) == ("1.6.4871", 1, 2, False)
+
+
+def test_modlists_repeats_each_logs_facts_without_the_text(archive):
+    shared = ["hugslib_log_id", "created_at", "game_version", "mod_count", "dlcs", "mods"]
+    listed = pq.read_table(archive.paths["modlists"])
+    assert listed.column_names == [*shared, "mod_names"]
+    assert listed.select(shared).to_pylist() == pq.read_table(archive.paths["logs"], columns=shared).to_pylist()
+
+
+def test_modlists_names_each_mod_as_its_log_printed_it(archive):
+    rows = pq.read_table(archive.paths["modlists"], columns=["mods", "mod_names"]).to_pylist()
+    assert rows[0] == {"mods": ["Ludeon.RimWorld", "author.mod1"], "mod_names": ["Core", "Mod 1"]}
+    assert all(len(row["mods"]) == len(row["mod_names"]) for row in rows)
+
+
+def test_modlists_gathers_batches_into_row_groups_of_a_fixed_size(data, con, stage_log, monkeypatch):
+    # Batches of three logs against groups of four, so a group takes a batch apart.
+    monkeypatch.setattr(packing, "BATCH_LOGS", 3)
+    monkeypatch.setattr(packing, "MODLIST_GROUP_LOGS", 4)
+    for number in range(10):
+        stage_log(
+            f"{number}" * 32,
+            f"2026-10-06T10:00:0{number}Z",
+            f"Loaded mods:\nMod {number}(a.mod{number}): \n\n".encode(),
+        )
+    assert packing.pack(data, include_open=True, level=3) == 0
+    paths = layout.part_paths(data, "week=2026-W41/part-000.parquet")
+    assert group_sizes(paths["logs"]) == [3, 3, 3, 1]
+    assert group_sizes(paths["modlists"]) == [4, 4, 2]
+    assert column(paths["modlists"], "hugslib_log_id") == list(range(1, 11))
 
 
 def test_hugslib_logs_pairs_each_number_with_its_gist(archive):

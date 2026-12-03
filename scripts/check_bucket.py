@@ -15,7 +15,7 @@ from pathlib import Path
 import duckdb
 
 from rimworld_logs_db import bucket, settings
-from rimworld_logs_db.layout import LOGS, PATCH_TABLES, bucket_key
+from rimworld_logs_db.layout import PART_TABLES, PATCH_TABLES, bucket_key
 
 failed = []
 
@@ -57,11 +57,12 @@ def main() -> int:
     missing = [
         key
         for shard, _, _ in uploaded
-        for key in (bucket_key(table, shard) for table in (LOGS, *PATCH_TABLES))
+        for key in (bucket_key(table, shard) for table in PART_TABLES)
         if key not in objects
     ]
-    check("all five files of each uploaded part are in the bucket", not missing, f"{len(missing)} missing")
-    left = [p for folder in ("staging", "shards", "patches") for p in (data / folder).rglob("*") if p.is_file()]
+    check("all six files of each uploaded part are in the bucket", not missing, f"{len(missing)} missing")
+    folders = ("staging", "shards", "modlists", "patches")
+    left = [p for folder in folders for p in (data / folder).rglob("*") if p.is_file()]
     check("nothing is left on disk but the index", not left, f"{len(left)} files")
     packed = con.execute("SELECT COUNT(*) FROM gists WHERE state = 'packed'").fetchone()[0]
     states = dict(
@@ -75,11 +76,13 @@ def main() -> int:
     db = duckdb.connect()
     db.execute("INSTALL httpfs")
     db.execute("LOAD httpfs")
+    # The logs files keep `mods` in about 4,000 small pieces, and the threads set how many are fetched at once.
+    db.execute("SET threads = 64")
     db.execute(
         "CREATE SECRET bucket_check (TYPE S3, KEY_ID ?, SECRET ?, ENDPOINT ?, REGION 'auto', URL_STYLE 'path')",
         [env["R2_ACCESS_KEY_ID"], env["R2_SECRET_ACCESS_KEY"], env["R2_ENDPOINT"].split("//", 1)[1].rstrip("/")],
     )
-    logs = f"read_parquet('s3://{name}/logs/*/*.parquet')"
+    logs = f"read_parquet('s3://{name}/logs/*/*.parquet', filename = true)"
     for table in PATCH_TABLES:
         db.execute(f"create view {table} as select * from read_parquet('s3://{name}/patches/{table}/*/*.parquet')")
 
@@ -106,6 +109,22 @@ def main() -> int:
             f"select count(*) from {logs} l join HugslibLogs h on h.HugslibLogId = l.hugslib_log_id and h.GUID = l.id"
         ).fetchone()[0]
         == count,
+    )
+    modlists = f"read_parquet('s3://{name}/modlists/*/*.parquet', filename = true)"
+    listed, distinct = db.execute(f"select count(*), count(distinct hugslib_log_id) from {modlists}").fetchone()
+    check("modlists holds one row per log", listed == distinct == count, f"{listed} rows for {count} logs")
+    # Hashes rather than the lists, so the join holds two numbers a log.
+    part = "regexp_extract(filename, 'week=[^/]+/[^/]+$')"
+    same = db.execute(
+        f"select count(*) from (select hugslib_log_id, {part} part, hash(mods) h from {logs}) l"
+        f" join (select hugslib_log_id, {part} part, hash(mods) h, len(mod_names) = len(mods) aligned"
+        f" from {modlists}) m using (hugslib_log_id, part)"
+        " where l.h = m.h and m.aligned"
+    ).fetchone()[0]
+    check(
+        "every log's mod list is the same in modlists, in the same part, with a name for each mod",
+        same == count,
+        f"{same} of {count}",
     )
     active_bytes = sum(size for key, size in objects.items() if key.startswith("patches/ActivePatches/"))
     print(f"-- ActivePatches {active_bytes / max(rows, 1):.2f} bytes a row in the bucket")

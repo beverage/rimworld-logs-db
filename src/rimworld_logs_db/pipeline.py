@@ -104,7 +104,7 @@ def status(data: Path) -> int:
         "SELECT state, COUNT(*), COALESCE(SUM(size), 0) FROM gists GROUP BY state ORDER BY state"
     ):
         print(f"{state:<9}{count:>8} logs {size / 1e9:>8.2f} GB as text")
-    for folder in ("staging", "shards", "patches"):
+    for folder in ("staging", "shards", "modlists", "patches"):
         print(f"{folder:<9}{tree_bytes(data / folder) / 1e9:.2f} GB on disk")
     distinct = con.execute("SELECT COUNT(*) FROM patch_ids").fetchone()[0]
     namespaces = con.execute("SELECT COUNT(*) FROM namespace_ids").fetchone()[0]

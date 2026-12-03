@@ -43,10 +43,11 @@ def test_an_env_file_that_cannot_be_read_is_a_configuration_error(tmp_path, monk
         settings.load_env()
 
 
-def test_a_part_is_five_files_under_the_same_shard_name(tmp_path):
+def test_a_part_is_six_files_under_the_same_shard_name(tmp_path):
     shard = "week=2026-W46/part-000.parquet"
     assert layout.part_files(tmp_path, shard) == {
         f"logs/{shard}": tmp_path / "shards" / shard,
+        f"modlists/{shard}": tmp_path / "modlists" / shard,
         f"patches/HugslibLogs/{shard}": tmp_path / "patches" / "HugslibLogs" / shard,
         f"patches/ActivePatches/{shard}": tmp_path / "patches" / "ActivePatches" / shard,
         f"patches/HarmonyPatches/{shard}": tmp_path / "patches" / "HarmonyPatches" / shard,

@@ -51,12 +51,19 @@ def block_after(text: str, heading: str) -> list[str]:
     return BLOCK_END.split(text[start:], maxsplit=1)[0].splitlines()[1:]
 
 
+def loaded_mods(text: str) -> tuple[list[str], list[str]]:
+    """The packageIds in the "Loaded mods:" block, in load order, and the name printed before each."""
+    found = [match for line in block_after(text, "Loaded mods:") if (match := MOD_LINE.match(line))]
+    return [match["package"] for match in found], [match["name"].strip() for match in found]
+
+
 def parse_log(text: str) -> dict:
-    """Facts read off a HugsLib log: its mod list, DLC, game version and size."""
-    mods = [match["package"] for line in block_after(text, "Loaded mods:") if (match := MOD_LINE.match(line))]
+    """Facts read off a HugsLib log: its mod list and the mods' names, DLC, game version and size."""
+    mods, names = loaded_mods(text)
     version = GAME_VERSION.search(text)
     return {
         "mods": mods,
+        "mod_names": names,
         "mod_count": len(mods),
         "dlcs": sorted(m[len(DLC_PREFIX) :] for m in mods if m.lower().startswith(DLC_PREFIX)),
         "game_version": version[1] if version else None,
