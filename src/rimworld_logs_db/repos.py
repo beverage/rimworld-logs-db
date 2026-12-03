@@ -43,7 +43,9 @@ button counts too. Where several repositories name one packageId,
 `is_primary` marks one: the repository the mod's Workshop page links, then one
 that is not a fork, then one that is not archived, then the most recently
 pushed. `fork_of` names the root of a fork's network, so continuations can be
-grouped with the mod they continue.
+grouped with the mod they continue. `license` is the SPDX id GitHub's license
+detection gives the repository; it comes in the same answers as the rest, so
+it costs no call of its own.
 
 Answers from Steam and GitHub are kept in repos.sqlite, apart from the index,
 and reused for `--max-age` days, so a run that stops can be started again and a
@@ -135,6 +137,7 @@ SCHEMA = pa.schema(
         ("fork", pa.bool_()),
         ("fork_of", pa.string()),
         ("archived", pa.bool_()),
+        ("license", pa.string()),
         ("stars", pa.int32()),
         ("pushed_at", pa.timestamp("s", tz="UTC")),
         ("checked_at", pa.timestamp("s", tz="UTC")),
@@ -162,7 +165,8 @@ CREATE TABLE IF NOT EXISTS repos (
     depth          TEXT NOT NULL,        -- tree: every About.xml was read; root: About/About.xml only
     about          TEXT NOT NULL,        -- JSON list of [path, packageId]; a fork's copy of its parent's is left out
     checked_at     TEXT NOT NULL,
-    fork_of        TEXT                  -- a fork's network root, owner/name
+    fork_of        TEXT,                 -- a fork's network root, owner/name
+    license        TEXT                  -- GitHub's SPDX id; '' for none; NULL if cached before licenses were kept
 );
 CREATE TABLE IF NOT EXISTS owners (
     owner    TEXT PRIMARY KEY,           -- lower case
@@ -456,12 +460,21 @@ def open_cache(path: Path) -> sqlite3.Connection:
     con = sqlite3.connect(path)
     con.row_factory = sqlite3.Row
     con.executescript(CACHE_SCHEMA)
-    if "fork_of" not in {row["name"] for row in con.execute("PRAGMA table_info(repos)")}:
+    columns = {row["name"] for row in con.execute("PRAGMA table_info(repos)")}
+    if "fork_of" not in columns:
         # A cache from before forks were read: its sweeps left every fork out, so each owner is swept again.
         con.execute("ALTER TABLE repos ADD COLUMN fork_of TEXT")
         con.execute("DELETE FROM owners")
-        con.commit()
+    if "license" not in columns:
+        # Its rows get a NULL license, which the step asks GitHub for before writing the table.
+        con.execute("ALTER TABLE repos ADD COLUMN license TEXT")
+    con.commit()
     return con
+
+
+def license_id(info: dict | None) -> str:
+    """The SPDX id GitHub gives a repository's license: NOASSERTION for a file it cannot identify, '' for none."""
+    return ((info or {}).get("license") or {}).get("spdx_id") or ""
 
 
 class Matcher:
@@ -521,7 +534,7 @@ class Matcher:
         info = info or {}
         self.con.execute(
             "INSERT OR REPLACE INTO repos (key, full_name, default_branch, fork, archived, stars, pushed_at, depth,"
-            " about, checked_at, fork_of) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            " about, checked_at, fork_of, license) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
             (
                 key,
                 info.get("full_name"),
@@ -534,6 +547,7 @@ class Matcher:
                 json.dumps(about),
                 now_iso(),
                 fork_of,
+                license_id(info),
             ),
         )
         self.con.commit()
@@ -680,6 +694,29 @@ class Matcher:
         self.see(row)
         return row
 
+    def fill_licenses(self, naming: dict[str, list[dict]], package_ids: list[str]) -> None:
+        """Ask GitHub for the license of each repository naming these mods that was cached before licenses were kept."""
+        missing = {
+            repo["key"]: repo["full_name"]
+            for package_id in package_ids
+            for repo in naming.get(package_id, [])
+            if repo["license"] is None
+        }
+        if missing:
+            say(f"  reading the license of {len(missing)} repositories cached before licenses were kept")
+        found = {}
+        for key, full_name in missing.items():
+            info = self.net.api(f"/repos/{full_name}")
+            if info is None:
+                continue  # gone since it was cached; the table shows no license and the next run asks again
+            found[key] = license_id(info)
+            self.con.execute("UPDATE repos SET license = ? WHERE key = ?", (found[key], key))
+            self.con.commit()
+        for candidates in naming.values():
+            for repo in candidates:
+                if repo["key"] in found:
+                    repo["license"] = found[repo["key"]]
+
     def naming(self) -> dict[str, list[dict]]:
         """packageId to the repositories seen in this run whose About.xml names it."""
         found: dict[str, list[dict]] = {}
@@ -734,6 +771,7 @@ def build_rows(
                 "fork": bool(repo["fork"]),
                 "fork_of": repo.get("fork_of"),
                 "archived": bool(repo["archived"]),
+                "license": repo["license"] or None,
                 "stars": repo["stars"],
                 "pushed_at": repo["pushed_at"],
                 "checked_at": repo["checked_at"],
@@ -851,7 +889,9 @@ def match(
             if number % 100 == 0 or number == len(unmatched):
                 say(f"  code search: {number}/{len(unmatched)} mods, {len(coded)} found, {net.code_searches} searches")
 
-    rows = build_rows(mods, matcher.naming(), chosen, linked, searched, coded)
+    naming = matcher.naming()
+    matcher.fill_licenses(naming, [package_id for package_id, _ in mods])
+    rows = build_rows(mods, naming, chosen, linked, searched, coded)
     primary = [row for row in rows if row["is_primary"]]
     summary = {
         "mods": len(mods),

@@ -25,7 +25,8 @@ def about(package_id: str, depends_on: tuple[str, ...] = ()) -> bytes:
     ).encode()
 
 
-def meta(full_name: str, fork=False, archived=False, pushed="2026-11-01T00:00:00Z", stars=1) -> dict:
+def meta(full_name: str, fork=False, archived=False, pushed="2026-11-01T00:00:00Z", stars=1, license=None) -> dict:
+    """A repository as GitHub describes it, in a listing or on its own page."""
     return {
         "full_name": full_name,
         "default_branch": "main",
@@ -33,6 +34,7 @@ def meta(full_name: str, fork=False, archived=False, pushed="2026-11-01T00:00:00
         "archived": archived,
         "stargazers_count": stars,
         "pushed_at": pushed,
+        "license": {"key": license.lower(), "spdx_id": license} if license else None,
     }
 
 
@@ -163,7 +165,8 @@ def net(data):
         "300": {"publishedfileid": "300", "result": 9},
         "400": {"publishedfileid": "400", "result": 1, "lifetime_subscriptions": 9, "title": "Zeta Mod"},
     }
-    alpha = meta("Author/alpha-repo", stars=3)
+    alpha = meta("Author/alpha-repo", stars=3, license="MIT")
+    eta = meta("Coder/eta", license="NOASSERTION")
     fake.routes = {
         "/repos/Author/alpha-repo": alpha,
         tree("Author/alpha-repo"): {
@@ -186,8 +189,8 @@ def net(data):
         "/repos/Searcher/zeta": meta("Searcher/zeta"),
         tree("Searcher/zeta"): {"tree": [{"path": "About/About.xml", "type": "blob"}]},
         owner_listing("Searcher"): [meta("Searcher/zeta")],
-        "/repos/Coder/eta": meta("Coder/eta"),
-        owner_listing("Coder"): [meta("Coder/eta"), meta("Coder/theta")],
+        "/repos/Coder/eta": eta,
+        owner_listing("Coder"): [eta, meta("Coder/theta")],
     }
     fake.files = {
         ("Author/alpha-repo", "About/About.xml"): about("Author.Alpha", depends_on=("author.beta",)),
@@ -338,6 +341,16 @@ def test_a_fork_is_compared_with_its_parent_not_its_network_root(data, logs_fold
     assert "author.continued" not in table(data)
 
 
+def test_the_license_is_githubs_spdx_id_and_none_without_a_license_file(data, logs_folder, net, capsys):
+    repos.build(data, logs_folder, code_search=-1, net=net)
+    found = table(data)
+    assert found["author.alpha"][0]["license"] == "MIT"
+    assert found["code.eta"][0]["license"] == "NOASSERTION"
+    assert found["author.beta"][0]["license"] is None
+    # It came with the answers the step asked for anyway.
+    assert "reading the license" not in capsys.readouterr().err
+
+
 def test_code_search_reads_root_about_xml_only_and_sweeps_each_hits_owner(data, logs_folder, net):
     repos.build(data, logs_folder, code_search=-1, net=net)
     found = table(data)
@@ -417,8 +430,32 @@ def test_a_cache_from_before_forks_were_read_sweeps_every_owner_again(tmp_path):
     con.commit()
     con.close()
     con = repos.open_cache(path)
-    assert "fork_of" in {row["name"] for row in con.execute("PRAGMA table_info(repos)")}
+    assert {"fork_of", "license"} <= {row["name"] for row in con.execute("PRAGMA table_info(repos)")}
     assert con.execute("SELECT COUNT(*) FROM owners").fetchone()[0] == 0
+
+
+def test_a_cache_from_before_licenses_were_kept_asks_github_once_per_repository(data, logs_folder, net, capsys):
+    repos.build(data, logs_folder, net=net)
+    first = table(data)
+    con = sqlite3.connect(data / "repos" / "repos.sqlite")
+    con.execute("UPDATE repos SET license = NULL")
+    con.commit()
+    con.close()
+    in_table = {row["repo"] for rows in first.values() for row in rows}
+    answered = {name for name in in_table if f"/repos/{name}" in net.routes}
+    assert answered and answered != in_table
+    capsys.readouterr()
+
+    before = net.calls["api"]
+    repos.build(data, logs_folder, net=net)
+    assert net.calls["api"] - before == len(in_table)
+    assert f"reading the license of {len(in_table)} repositories" in capsys.readouterr().err
+    assert table(data) == first
+
+    # A repository GitHub no longer has keeps no license, and the next run asks for it again.
+    before = net.calls["api"]
+    repos.build(data, logs_folder, net=net)
+    assert net.calls["api"] - before == len(in_table - answered)
 
 
 def test_the_command_writes_the_table_and_a_result_line(data, logs_folder, net, monkeypatch, capsys):

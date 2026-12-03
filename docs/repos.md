@@ -24,6 +24,7 @@ duckdb rimworld-logs.duckdb
 | `fork` | boolean | The repository is a fork on GitHub. |
 | `fork_of` | text | For a fork, the repository at the root of its fork network, as `owner/name`. Null for a repository that is not a fork. Continuations made with GitHub's fork button share it with the mod they continue. |
 | `archived` | boolean | The repository is archived on GitHub. |
+| `license` | text | The repository's license as GitHub identifies it from its license file, as an SPDX id such as `MIT` or `GPL-3.0`. `NOASSERTION` when there is a license file GitHub cannot match to a known license, such as a custom one. Null when GitHub found no license file. It covers the repository's default branch only: a license stated in a README, in About.xml or on the Workshop page does not count. |
 | `stars` | integer | Its stars when it was checked. |
 | `pushed_at` | timestamp | Its last push when it was checked. |
 | `checked_at` | timestamp | When its About.xml files were last read. |
@@ -80,6 +81,16 @@ ORDER BY r.logs DESC
 LIMIT 20;
 ```
 
+How the mapped mods are licensed, counting each mod's primary repository once:
+
+```sql
+SELECT coalesce(license, '(no license file)') AS license, count(*) AS mods
+FROM mod_repos
+WHERE is_primary
+GROUP BY 1
+ORDER BY mods DESC;
+```
+
 Owners whose mods reach the most 1.7 logs, counting each log once per owner:
 
 ```sql
@@ -119,4 +130,4 @@ It counts each mod's logs from the `mods` column of the bucket's logs files, nev
 
 A first run over the 300 most-used mods (2 December 2026, before forks were read and before code search) took 21 minutes and 291 API calls. Counting took 3 minutes, Steam 9 seconds, reading the 101 linked repositories in full 3 minutes, and sweeping 74 owners, 2,257 repositories, the remaining 15. It matched 214 of the 300: 92 through a Workshop link and 122 through the owner sweep. Counting has since been made faster and takes about 30 seconds. Run again the same day, the step took 35 seconds, made no API calls and wrote the same table.
 
-Every answer is kept in `repos/repos.sqlite` in the data folder, apart from the index. A run that stops can be started again, and a weekly run asks only about what is new or older than `--max-age`. A cache written before forks were read has every owner swept again on its next run. The table is written to `repos/mod_repos.parquet` in the data folder, and `--push` uploads it over the previous one.
+Every answer is kept in `repos/repos.sqlite` in the data folder, apart from the index. A run that stops can be started again, and a weekly run asks only about what is new or older than `--max-age`. A cache written before forks were read has every owner swept again on its next run. GitHub sends a repository's license with the rest of its details, so licenses cost no calls of their own, except once for a cache written before they were kept: its next run asks GitHub for the license of each repository going into the table. The table is written to `repos/mod_repos.parquet` in the data folder, and `--push` uploads it over the previous one.

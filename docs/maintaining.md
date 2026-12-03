@@ -160,7 +160,7 @@ Run `remove` between runs. If a `run` is working on the same week at that moment
 uv run pytest
 ```
 
-The suite is 127 tests and takes about 12 seconds. Three download tests wait out real pauses of two to four seconds each, which is most of that time.
+The suite is 129 tests and takes about 12 seconds. Three download tests wait out real pauses of two to four seconds each, which is most of that time.
 
 No test touches GitHub, R2 or Supabase. A local HTTP server stands in for GitHub's raw file host, another for Supabase's REST interface, and a folder for the bucket. Those fixtures are in `tests/conftest.py`, along with `archive`, which packs six made-up logs into a part for the packing and removal tests to work on.
 
@@ -174,7 +174,7 @@ No test touches GitHub, R2 or Supabase. A local HTTP server stands in for GitHub
 | `test_removal.py` | removing a log on disk, in the bucket and before it was ever listed |
 | `test_pipeline.py` | which week a run takes next, and its date bound |
 | `test_bucket.py` | pushing a part, resuming a push, and refusing an index that is behind the bucket |
-| `test_repos.py` | matching mods to repositories: links, About.xml, the four sources, the fork and root rules and the cache, against a fake Steam and GitHub |
+| `test_repos.py` | matching mods to repositories: links, About.xml, the four sources, the fork and root rules, licenses and the cache, against a fake Steam and GitHub |
 | `test_settings.py` | the env file, and where files live |
 | `test_cli.py` | arguments, exit codes and `RESULT` lines |
 
