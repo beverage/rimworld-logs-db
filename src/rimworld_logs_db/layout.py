@@ -8,7 +8,6 @@ On disk, inside the data folder:
     modlists/week=<week>/part-NNN.parquet         the part's mod lists without the text, likewise
     patches/<Table>/week=<week>/part-NNN.parquet  the four patch tables, likewise
     repos/repos.sqlite                            the `repos` step's cache of Steam and GitHub answers
-    repos/steamDB.json                            RimSort's map of Workshop ids to packageIds
     repos/mod_repos.parquet                       the mod_repos table, rebuilt whole by each `repos` run
 
 In the bucket:

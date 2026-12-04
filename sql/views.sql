@@ -9,6 +9,14 @@ CREATE OR REPLACE VIEW logs AS
 SELECT *
 FROM read_parquet('s3://hugslib-logs/logs/*/*.parquet', hive_partitioning = true);
 
+-- One row per uploaded log: the same mod list, DLC, game version and upload
+-- time as logs, the name each mod was printed under, and no text. Questions
+-- about mods read this: its files hold about 170 row groups to the logs
+-- files' 3,900, so reading every mod list takes seconds, not minutes.
+CREATE OR REPLACE VIEW modlists AS
+SELECT *
+FROM read_parquet('s3://hugslib-logs/modlists/*/*.parquet', hive_partitioning = true);
+
 -- One row per uploaded log, in the shape the patch tables join to.
 CREATE OR REPLACE VIEW HugslibLogs AS
 SELECT *

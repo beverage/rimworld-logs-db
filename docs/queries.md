@@ -2,13 +2,15 @@
 
 Working examples for the questions the archive was built for. Each runs as written once the views from [sql/views.sql](../sql/views.sql) exist. Column meanings are in [tables.md](tables.md).
 
+Questions about mods, DLC, game versions and upload weeks read `modlists`, which answers them in seconds. `logs` is for the uploader, the size and the text. Its small columns still read in under a minute: the uploader query below took 27 seconds over the whole archive on 4 December 2026. Its `mods` column is the slow one: `logs` keeps 64 logs to a row group, so that column lies in about 3,900 pieces, each between two blocks of text and so a request of its own, and reading it for every log took 24 minutes on 3 December 2026.
+
 ## What the archive covers
 
 Logs per upload week:
 
 ```sql
 SELECT week, count(*) AS logs, min(created_at) AS first_upload, max(created_at) AS last_upload
-FROM logs
+FROM modlists
 GROUP BY week
 ORDER BY week DESC;
 ```
@@ -22,7 +24,7 @@ SELECT week,
        count(*) AS logs,
        round(100.0 * count(*) FILTER (WHERE game_version LIKE '1.7.%') / count(*), 1) AS pct_1_7,
        round(100.0 * count(*) FILTER (WHERE game_version LIKE '1.6.%') / count(*), 1) AS pct_1_6
-FROM logs
+FROM modlists
 GROUP BY week
 ORDER BY week;
 ```
@@ -38,12 +40,12 @@ ORDER BY version, logs DESC;
 
 ## Mods
 
-The most widely loaded mods. `unnest` gives one row per log and mod:
+The most widely loaded mods, each with the name most logs print for it. Two `unnest` calls in one `SELECT` walk the two lists side by side, so each packageId stays with its own name:
 
 ```sql
-SELECT mod, count(*) AS logs
-FROM (SELECT unnest(mods) AS mod FROM logs)
-GROUP BY mod
+SELECT package_id, mode(name) AS name, count(*) AS logs
+FROM (SELECT unnest(mods) AS package_id, unnest(mod_names) AS name FROM modlists)
+GROUP BY package_id
 ORDER BY logs DESC
 LIMIT 25;
 ```
@@ -54,7 +56,7 @@ How a mod's share moves between versions. Swap in any packageId:
 SELECT left(game_version, 3) AS version,
        count(*) AS logs,
        count(*) FILTER (WHERE list_contains(mods, 'brrainz.harmony')) AS with_mod
-FROM logs
+FROM modlists
 WHERE game_version IS NOT NULL
 GROUP BY version
 ORDER BY version;
@@ -66,7 +68,7 @@ Mods most often loaded alongside one mod:
 SELECT other, count(*) AS logs
 FROM (
     SELECT unnest(mods) AS other
-    FROM logs
+    FROM modlists
     WHERE list_contains(mods, 'UnlimitedHugs.HugsLib')
 )
 WHERE other <> 'UnlimitedHugs.HugsLib'
@@ -82,10 +84,12 @@ SELECT len(dlcs) AS dlc_count,
        count(*) AS logs,
        median(mod_count) AS median_mods,
        max(mod_count) AS largest
-FROM logs
+FROM modlists
 GROUP BY dlc_count
 ORDER BY dlc_count;
 ```
+
+On 3 December 2026 the query for a mod's share by version took about 5 seconds over the whole archive, 246,357 logs. Leave DuckDB's thread count at its default for these: with `SET threads = 64` the same query took 10 to 13 seconds.
 
 ## Harmony patches
 
@@ -158,7 +162,7 @@ SELECT left(l.game_version, 3) AS version,
        median(c.patches) AS median_patches,
        max(c.patches) AS most
 FROM (SELECT HugslibLogId, count(*) AS patches FROM ActivePatches GROUP BY HugslibLogId) c
-JOIN logs l ON l.hugslib_log_id = c.HugslibLogId
+JOIN modlists l ON l.hugslib_log_id = c.HugslibLogId
 WHERE l.game_version IS NOT NULL
 GROUP BY version
 ORDER BY version;
@@ -198,7 +202,7 @@ Any query can be written to a file:
 ```sql
 COPY (
     SELECT game_version, count(*) AS logs
-    FROM logs
+    FROM modlists
     GROUP BY game_version
 ) TO 'versions.csv' (HEADER);
 ```

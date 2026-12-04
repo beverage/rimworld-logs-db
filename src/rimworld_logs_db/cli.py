@@ -129,11 +129,11 @@ def build_parser() -> argparse.ArgumentParser:
     )
     match.add_argument("--max-age", type=int, default=30, help="days a cached answer is reused")
     match.add_argument("--rps", type=float, default=4.0, help="raw file requests a second")
-    match.add_argument("--logs", type=Path, help="read mod lists from this folder of logs files, not the bucket")
+    match.add_argument("--modlists", type=Path, help="read this folder of modlists files instead of the bucket")
     match.add_argument("--push", action="store_true", help="upload the table to the bucket")
     match.set_defaults(
         run=lambda a: repos.build(
-            a.data, a.logs, a.top, a.min_logs, a.search, a.max_age, a.rps, a.push, code_search=a.code_search
+            a.data, a.modlists, a.top, a.min_logs, a.search, a.max_age, a.rps, a.push, code_search=a.code_search
         )
     )
 

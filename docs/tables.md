@@ -1,10 +1,11 @@
 # Tables
 
-Six views, created by [sql/views.sql](../sql/views.sql). `logs` holds everything about a log. Four hold the Harmony patch list in a compact, joinable form. `mod_repos` maps mods to their GitHub repositories and is described on [a page of its own](repos.md).
+Seven views, created by [sql/views.sql](../sql/views.sql). `logs` holds everything about a log. `modlists` holds the same mod lists without the text, and is the one to query about mods. Four hold the Harmony patch list in a compact, joinable form. `mod_repos` maps mods to their GitHub repositories and is described on [a page of its own](repos.md).
 
 ```mermaid
 erDiagram
   logs ||--|| HugslibLogs : "same log"
+  logs ||--|| modlists : "same log"
   HugslibLogs ||--o{ ActivePatches : "has active"
   HarmonyPatches ||--o{ ActivePatches : "active in"
   HarmonyPatchNamespaces ||--o{ HarmonyPatches : "contains"
@@ -25,6 +26,16 @@ erDiagram
     text sha256
     boolean utf8_ok
     text text
+  }
+  modlists {
+    integer hugslib_log_id PK
+    timestamp created_at
+    text week
+    text game_version
+    integer mod_count
+    text_list dlcs
+    text_list mods
+    text_list mod_names
   }
   HugslibLogs {
     integer HugslibLogId PK
@@ -77,6 +88,25 @@ One row per uploaded log.
 | `text` | text | The whole log, unedited. |
 
 `mods` and `dlcs` are lists. `list_contains(mods, 'some.packageId')` tests membership, and `unnest(mods)` turns one log into one row per mod.
+
+## modlists
+
+One row per uploaded log, with the columns of `logs` that questions about mods use, the name of each mod, and no text.
+
+| Column | Type | Meaning |
+|---|---|---|
+| `hugslib_log_id` | integer | The log's number, as in `logs`. |
+| `created_at` | timestamp | When the log was uploaded. |
+| `week` | text | The ISO week of the upload. |
+| `game_version` | text | As in `logs`. |
+| `mod_count` | integer | As in `logs`. |
+| `dlcs` | list of text | As in `logs`. |
+| `mods` | list of text | As in `logs`: the same packageIds, in the same order and the same case. |
+| `mod_names` | list of text | The name each mod was printed under, in the same order as `mods`, so `mod_names[3]` is the name of `mods[3]`. Empty when the log printed no name. |
+
+It holds nothing `logs` does not, apart from the names, and it reads much faster. `logs` keeps 64 logs to a row group so a text search can skip to the logs it wants, which leaves its `mods` column in about 3,900 pieces across the archive, each between two blocks of text and so a request of its own. `modlists` keeps up to 2,048 logs to a row group, about 170 in all, so a query over every mod list takes seconds where the same query on `logs` takes minutes. Join it to `logs` on `hugslib_log_id` only for the uploader, the size or the text.
+
+A packageId can be printed under more than one name: in one week of 2,123 logs, 828 of 19,883 packageIds were.
 
 ## HugslibLogs
 

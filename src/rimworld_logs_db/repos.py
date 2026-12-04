@@ -4,9 +4,13 @@ The result is the mod_repos table: one row for each mod and repository whose
 About.xml names that mod's packageId. That check is the only thing that puts a
 row in the table. Everything else here only proposes repositories for it:
 
-1. Steam links. RimSort's public Workshop database maps packageIds to Workshop
-   ids, and Steam's GetPublishedFileDetails returns each item's description,
-   100 items a call with no key. A link to github.com in a mod's own
+1. Steam links. Every log lists each mod as "Name(packageId)", and the
+   modlists files keep both, so the mod's name comes from the newest log
+   loading it. Steam's public Workshop search
+   for that name needs no key, and Steam's GetPublishedFileDetails returns each
+   hit's tags and description, 100 items a call. Steam keeps no packageId, so
+   the mod's page is taken from the hits titled with its name, or starting
+   with it (choose_item says how). A link to github.com in that page's
    description is its author's pointer to the source. Each linked repository
    is checked in full: every About/About.xml in its tree.
 2. Owner sweep. The owner of every repository found by any source, and every
@@ -20,8 +24,9 @@ row in the table. Everything else here only proposes repositories for it:
 4. Code search, off unless asked for (`--code-search N`). GitHub's code search
    looks for the packageId in files named About.xml, for the N most-used mods
    still unmatched, and the owner of each hit that checks out is swept before
-   the next search. It needs no Workshop id, so it reaches mods RimSort's
-   database lacks, but it allows 10 searches a minute, and GitHub's code index
+   the next search. It needs no Workshop page, so it reaches mods that are
+   not on the Workshop or whose page links no source, but it allows 10
+   searches a minute, and GitHub's code index
    leaves out whole repositories: of 12 repositories known to declare a mod at
    their root, it found 9 (2026-12-02). It finds no forks either.
 
@@ -58,12 +63,13 @@ the same pause-and-stop rule as `fetch`.
 from __future__ import annotations
 
 import concurrent.futures as cf
+import contextlib
 import datetime as dt
+import html
 import http.client
 import json
 import os
 import re
-import shutil
 import sqlite3
 import threading
 import time
@@ -77,20 +83,24 @@ from pathlib import Path
 import pyarrow as pa
 import pyarrow.compute as pc
 import pyarrow.dataset as ds
-import pyarrow.fs as pafs
 import pyarrow.parquet as pq
 
 from . import bucket, download, listing
 from .common import GiveUp, NotFound, now_iso, parse_time, say
-from .layout import LOGS, MOD_REPOS_KEY, REPOS
-from .settings import R2_KEYS, USER_AGENT, load_env, require
+from .layout import MOD_REPOS_KEY, MODLISTS, REPOS
+from .settings import USER_AGENT, load_env
 
-STEAMDB_URL = "https://raw.githubusercontent.com/RimSort/Steam-Workshop-Database/main/steamDB.json"
 STEAM_DETAILS = "https://api.steampowered.com/ISteamRemoteStorage/GetPublishedFileDetails/v1/"
 RAW_FILES = "raw.githubusercontent.com"
-STEAMDB_MAX_AGE = dt.timedelta(days=7)
-# RimSort's volunteers update the database every few months; past this, say that new mods are missing from it.
-STEAMDB_STALE = dt.timedelta(days=60)
+# Steam's public Workshop search: a web page, not an API, so it is asked politely, one page at a time.
+STEAM_SEARCH = "https://steamcommunity.com/workshop/browse/"
+STEAM_SEARCH_PAUSE = 1.5
+# A Workshop page listing this version or a later one is preferred to one that stops earlier.
+CURRENT_VERSION = (1, 6)
+VERSION_TAG = re.compile(r"(\d+)\.(\d+)")
+# The page carries its results as JSON in this script element.
+SSR_DATA = re.compile(r'<script type="application/json" id="valve-ssr-data"[^>]*>(.*?)</script>', re.S)
+MARKUP = re.compile(r"<[^>]+>")
 STEAM_BATCH = 100
 STEAM_PAUSE = 1.0
 MAX_LINKS_PER_MOD = 6
@@ -110,8 +120,6 @@ SEARCHABLE = re.compile(r"[a-z0-9][a-z0-9._-]*")
 # Enough requests in flight that the --rps cap, not the host's latency, sets the pace: four managed
 # 2.6 a second against a cap of 4 (2026-12-02).
 RAW_WORKERS = 8
-IO_THREADS = 64
-FILES_IN_FLIGHT = 32
 
 # Paths under github.com that are site pages, not users or organizations.
 NOT_OWNERS = {
@@ -152,7 +160,8 @@ CREATE TABLE IF NOT EXISTS workshop (
     subscriptions INTEGER,
     links         TEXT NOT NULL,         -- JSON list of owner/name the description links
     owners        TEXT NOT NULL,         -- JSON list of GitHub profiles the description links
-    fetched_at    TEXT NOT NULL
+    fetched_at    TEXT NOT NULL,
+    tags          TEXT                   -- JSON list of the item's tags; NULL in rows cached before tags were kept
 );
 CREATE TABLE IF NOT EXISTS repos (
     key            TEXT PRIMARY KEY,     -- owner/name as asked for, lower case
@@ -176,6 +185,17 @@ CREATE TABLE IF NOT EXISTS owners (
 CREATE TABLE IF NOT EXISTS searches (
     package_id  TEXT PRIMARY KEY,
     hits        TEXT NOT NULL,           -- JSON list of owner/name
+    searched_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS names (
+    package_id TEXT PRIMARY KEY,
+    name       TEXT NOT NULL,           -- as the newest log loading the mod printed it
+    week       TEXT NOT NULL            -- that log's week
+);
+CREATE TABLE IF NOT EXISTS steam_searches (
+    package_id  TEXT PRIMARY KEY,
+    name        TEXT NOT NULL,           -- the name searched for
+    hits        TEXT NOT NULL,           -- JSON list of {workshop_id, title}, Steam's order
     searched_at TEXT NOT NULL
 );
 CREATE TABLE IF NOT EXISTS code_searches (
@@ -225,31 +245,108 @@ def about_package_id(raw: bytes) -> str | None:
     return value.strip().lower() or None
 
 
-def workshop_index(steamdb: dict) -> dict[str, list[str]]:
-    """packageId, in lower case, to the Workshop ids RimSort lists for it."""
-    index: dict[str, list[str]] = {}
-    for workshop_id, entry in steamdb.get("database", {}).items():
-        package_id = (entry.get("packageId") or entry.get("packageid") or "").strip().lower()
-        if package_id and workshop_id.isdigit():
-            index.setdefault(package_id, []).append(workshop_id)
-    return index
+def same_title(text: str) -> str:
+    """A title or mod name as compared: markup, case and runs of spaces left out."""
+    return " ".join(MARKUP.sub("", html.unescape(text)).casefold().split())
 
 
-def steamdb_date(steamdb: dict) -> dt.date | None:
-    """The day RimSort's database was built, from its version stamp (Unix seconds)."""
-    stamp = steamdb.get("version")
-    if not isinstance(stamp, int) or stamp <= 0:
-        return None
-    return dt.datetime.fromtimestamp(stamp, dt.UTC).date()
+def search_results(page: str) -> list[dict]:
+    """The items on a Workshop search page, in Steam's order, as {workshop_id, title}.
 
-
-def choose_item(items: list[dict]) -> dict | None:
-    """Of the Workshop items listing one packageId, the one Steam returned with the most subscribers.
-
-    Re-uploads and translations sometimes keep the original's packageId.
+    Raises ValueError when the page does not carry its results where Steam puts
+    them, so a change on Steam's side stops the step instead of matching nothing.
     """
-    found = [item for item in items if item["ok"]]
-    return max(found, key=lambda item: (item["subscriptions"] or 0, item["workshop_id"]), default=None)
+    found = SSR_DATA.search(page)
+    if not found:
+        raise ValueError("no results data on the Workshop search page")
+    lists: list[list] = []
+
+    def walk(value) -> None:
+        if isinstance(value, str) and value[:1] in "{[":
+            with contextlib.suppress(ValueError):
+                walk(json.loads(value))
+        elif isinstance(value, dict):
+            if isinstance(value.get("results"), list) and "total_count" in value:
+                lists.append(value["results"])
+            for inner in value.values():
+                walk(inner)
+        elif isinstance(value, list):
+            for inner in value:
+                walk(inner)
+
+    walk(json.loads(found.group(1)))
+    if not lists:
+        raise ValueError("no result list in the Workshop search page's data")
+    return [
+        {"workshop_id": str(item["publishedfileid"]), "title": item.get("title") or ""}
+        for item in lists[0]
+        if str(item.get("publishedfileid", "")).isdigit()
+    ]
+
+
+def titled(name: str, hits: list[dict]) -> dict[str, bool]:
+    """The search hits that may be the mod's page, mapped to whether the title is exactly its name.
+
+    A title that starts with the name, followed by anything but a letter or digit,
+    may be the page too: a continuation's About.xml often keeps the original's name
+    while its page adds "Continued", "[Adopted]" or a version.
+    """
+    wanted = same_title(name)
+    found = {}
+    for hit in hits:
+        title = same_title(hit["title"])
+        if title == wanted or (title.startswith(wanted) and not title[len(wanted)].isalnum()):
+            found[hit["workshop_id"]] = title == wanted
+    return found
+
+
+def leave_claimed(candidates: dict[str, dict[str, bool]]) -> dict[str, dict[str, bool]]:
+    """Each mod's candidate pages, less those whose title is exactly another mod's name.
+
+    `candidates` maps each packageId to titled()'s answer for its name. "Replace
+    Stuff - Continued" starts with "Replace Stuff", but it is the page of the mod
+    by that exact name, so it is not a candidate for Replace Stuff.
+    """
+    exact_for: dict[str, set[str]] = {}
+    for package_id, found in candidates.items():
+        for workshop_id, exact in found.items():
+            if exact:
+                exact_for.setdefault(workshop_id, set()).add(package_id)
+    return {
+        package_id: {w: exact for w, exact in found.items() if exact or not exact_for.get(w, set()) - {package_id}}
+        for package_id, found in candidates.items()
+    }
+
+
+def supports_current(tags: list[str]) -> bool:
+    """Whether a Workshop item's tags list a game version of 1.6 or later."""
+    return any(
+        (int(found[1]), int(found[2])) >= CURRENT_VERSION for tag in tags if (found := VERSION_TAG.fullmatch(tag))
+    )
+
+
+def choose_item(items: list[dict], exact: set[str]) -> dict | None:
+    """Of the Workshop pages that may be one mod's, the one taken as its page.
+
+    `exact` holds the ids whose title is exactly the mod's name. A page listing 1.6
+    or later comes first, because an abandoned original often keeps the title the
+    continuation's About.xml still carries; then the exact title; then the most
+    subscribers. A translation counts only with the exact title, which is how a
+    translation mod's own page is found.
+    """
+    found = [
+        item for item in items if item["ok"] and (item["workshop_id"] in exact or "Translation" not in item["tags"])
+    ]
+    return max(
+        found,
+        key=lambda item: (
+            supports_current(item["tags"]),
+            item["workshop_id"] in exact,
+            item["subscriptions"] or 0,
+            item["workshop_id"],
+        ),
+        default=None,
+    )
 
 
 def primary_key(candidate: dict) -> tuple:
@@ -280,41 +377,58 @@ def code_query(package_id: str) -> str:
 # Reading the mod lists.
 
 
-def logs_dataset(local: Path | None) -> ds.Dataset:
-    """The logs files: a local folder laid out like the bucket's logs/, or the bucket itself."""
+def modlists_dataset(local: Path | None) -> ds.Dataset:
+    """The modlists files: a local folder laid out like the bucket's modlists/, or the bucket itself."""
     if local is not None:
         return ds.dataset(local, format="parquet", partitioning="hive")
     env = load_env()
-    require(env, R2_KEYS)
-    endpoint = urllib.parse.urlsplit(env["R2_ENDPOINT"])
-    filesystem = pafs.S3FileSystem(
-        access_key=env["R2_ACCESS_KEY_ID"],
-        secret_key=env["R2_SECRET_ACCESS_KEY"],
-        endpoint_override=endpoint.netloc,
-        scheme=endpoint.scheme or "https",
-        region="auto",
-    )
-    return ds.dataset(f"{env['R2_BUCKET']}/{LOGS}", filesystem=filesystem, format="parquet", partitioning="hive")
+    files = bucket.arrow_filesystem(env)
+    return ds.dataset(f"{env['R2_BUCKET']}/{MODLISTS}", filesystem=files, format="parquet", partitioning="hive")
 
 
-def mod_counts(dataset: ds.Dataset) -> Counter:
-    """How many logs load each packageId, in lower case. Reads the mods column only, never the text.
+def mod_counts(dataset: ds.Dataset, newest: dict[str, str] | None = None) -> Counter:
+    """How many logs load each packageId, in lower case. Reads the mods column only.
 
-    A row group holds 64 logs, so the mods column lies in about 4,000 pieces of
-    about 64 KB, and each piece is a ranged request of its own. pyarrow's
-    default of 8 IO threads holds that to about 40 requests a second against
-    R2, 2.5 MB/s where one whole-file request gets 20 MB/s. With 64 threads and
-    32 files in flight the whole archive's column, 257 MB in 107 files, reads in
-    about 30 seconds instead of 3 minutes (2026-12-02).
+    `newest`, when given, is filled with the newest week each packageId appears in.
     """
-    pa.set_io_thread_count(max(pa.io_thread_count(), IO_THREADS))
     counts: Counter = Counter()
-    for batch in dataset.to_batches(columns=["mods"], fragment_readahead=FILES_IN_FLIGHT):
+    for batch in dataset.to_batches(columns=["mods", "week"]):
         flat = pc.utf8_lower(pc.list_flatten(batch.column("mods")))
+        # A batch comes from one file, and a file holds one week.
+        week = batch.column("week")[0].as_py() if batch.num_rows else ""
         for entry in pc.value_counts(flat).to_pylist():
             if entry["values"]:
                 counts[entry["values"]] += entry["counts"]
+                if newest is not None and week > newest.get(entry["values"], ""):
+                    newest[entry["values"]] = week
     return counts
+
+
+def mod_names(dataset: ds.Dataset, newest: dict[str, str]) -> dict[str, str]:
+    """Each mod's name, as a log in its newest week printed it before the packageId.
+
+    `newest` maps each packageId wanted to the newest week it appears in. Only
+    those weeks are read, newest first, and reading stops once every mod has a
+    name. A log that printed an empty name is passed over for the next one.
+    """
+    pending = set(newest)
+    names: dict[str, str] = {}
+    for week in sorted(set(newest.values()), reverse=True):
+        if not pending:
+            break
+        if not any(newest[package_id] == week for package_id in pending):
+            continue
+        for batch in dataset.to_batches(columns=["mods", "mod_names"], filter=pc.field("week") == week):
+            logs = zip(batch.column("mods").to_pylist(), batch.column("mod_names").to_pylist(), strict=True)
+            for mods, printed in logs:
+                for package_id, name in zip(mods or [], printed or [], strict=True):
+                    package_id = package_id.lower()
+                    if package_id in pending and name:
+                        names[package_id] = name
+                        pending.discard(package_id)
+            if not any(newest[package_id] == week for package_id in pending):
+                break
+    return names
 
 
 # The network.
@@ -329,6 +443,7 @@ class Net:
         self.stop = threading.Event()
         self.api_calls = 0
         self.code_searches = 0
+        self.steam_searches = 0
         self.next_code_search = 0.0
 
     def api(self, path: str):
@@ -419,37 +534,23 @@ class Net:
             delay = min(delay * 2, 300.0)
         raise GiveUp(f"Steam's item details: still failing, last {last}")
 
-    def download(self, url: str, dest: Path) -> None:
-        """Save a URL to a file, replacing it only once the download is whole."""
-        part = dest.with_name(dest.name + ".part")
-        request = urllib.request.Request(url, headers={"User-Agent": USER_AGENT})
-        try:
-            with urllib.request.urlopen(request, timeout=300) as response, part.open("wb") as out:
-                shutil.copyfileobj(response, out)
-        except BaseException:
-            part.unlink(missing_ok=True)
-            raise
-        os.replace(part, dest)
-
-
-def load_steamdb(folder: Path, net: Net) -> dict:
-    """RimSort's Workshop database, downloaded again when the copy is a week old.
-
-    When the download fails, the copy already on disk is used; with no copy, the step stops.
-    """
-    path = folder / "steamDB.json"
-    age = time.time() - path.stat().st_mtime if path.exists() else None
-    if age is None or age > STEAMDB_MAX_AGE.total_seconds():
-        say("downloading RimSort's Workshop database")
-        try:
-            net.download(STEAMDB_URL, path)
-        except (OSError, http.client.HTTPException) as exc:
-            if not path.exists():
-                raise GiveUp(f"RimSort's Workshop database: {exc!r}") from exc
-            saved = dt.datetime.fromtimestamp(path.stat().st_mtime, dt.UTC).date()
-            say(f"  download failed ({exc!r}); using the copy saved on {saved}")
-    with path.open(encoding="utf-8") as handle:
-        return json.load(handle)
+    def workshop_search(self, name: str) -> list[dict]:
+        """The first page of Steam's Workshop search for a mod's name, ranked by text match."""
+        query = urllib.parse.urlencode({"appid": 294100, "browsesort": "textsearch", "searchtext": name})
+        delay, last = 2.0, ""
+        for _ in range(listing.ATTEMPTS):
+            time.sleep(STEAM_SEARCH_PAUSE)
+            request = urllib.request.Request(f"{STEAM_SEARCH}?{query}", headers={"User-Agent": USER_AGENT})
+            try:
+                with urllib.request.urlopen(request, timeout=60) as response:
+                    page = response.read().decode("utf-8", "replace")
+                self.steam_searches += 1
+                return search_results(page)
+            except (urllib.error.URLError, http.client.HTTPException, OSError, ValueError) as exc:
+                last = repr(exc)
+            time.sleep(delay)
+            delay = min(delay * 2, 300.0)
+        raise GiveUp(f"Steam's Workshop search: still failing, last {last}")
 
 
 # Checking candidates, with the cache.
@@ -468,6 +569,9 @@ def open_cache(path: Path) -> sqlite3.Connection:
     if "license" not in columns:
         # Its rows get a NULL license, which the step asks GitHub for before writing the table.
         con.execute("ALTER TABLE repos ADD COLUMN license TEXT")
+    if "tags" not in {row["name"] for row in con.execute("PRAGMA table_info(workshop)")}:
+        # Its rows get NULL tags, so each item is asked for again when next wanted.
+        con.execute("ALTER TABLE workshop ADD COLUMN tags TEXT")
     con.commit()
     return con
 
@@ -499,7 +603,11 @@ class Matcher:
     def workshop_items(self, workshop_ids: list[str]) -> dict[str, dict]:
         """Each Workshop item's title, subscribers and GitHub links, asking Steam for any not fresh."""
         cached = {row["workshop_id"]: row for row in self.con.execute("SELECT * FROM workshop")}
-        stale = [w for w in workshop_ids if w not in cached or not self.fresh(cached[w]["fetched_at"])]
+        stale = [
+            w
+            for w in workshop_ids
+            if w not in cached or cached[w]["tags"] is None or not self.fresh(cached[w]["fetched_at"])
+        ]
         for start in range(0, len(stale), STEAM_BATCH):
             chunk = stale[start : start + STEAM_BATCH]
             details = {item.get("publishedfileid"): item for item in self.net.steam(chunk)}
@@ -507,7 +615,9 @@ class Matcher:
                 item = details.get(workshop_id) or {}
                 links, owners = github_links(item.get("description"))
                 self.con.execute(
-                    "INSERT OR REPLACE INTO workshop VALUES (?, ?, ?, ?, ?, ?, ?)",
+                    "INSERT OR REPLACE INTO workshop"
+                    " (workshop_id, ok, title, subscriptions, links, owners, fetched_at, tags)"
+                    " VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
                     (
                         workshop_id,
                         int(item.get("result") == 1),
@@ -516,16 +626,46 @@ class Matcher:
                         json.dumps(links),
                         json.dumps(owners),
                         now_iso(),
+                        json.dumps([tag.get("tag", "") for tag in item.get("tags") or []]),
                     ),
                 )
             self.con.commit()
             say(f"  Steam: {min(start + STEAM_BATCH, len(stale))}/{len(stale)} items")
         rows = {row["workshop_id"]: row for row in self.con.execute("SELECT * FROM workshop")}
         return {
-            w: {**dict(rows[w]), "links": json.loads(rows[w]["links"]), "owners": json.loads(rows[w]["owners"])}
+            w: {
+                **dict(rows[w]),
+                "links": json.loads(rows[w]["links"]),
+                "owners": json.loads(rows[w]["owners"]),
+                "tags": json.loads(rows[w]["tags"] or "[]"),
+            }
             for w in workshop_ids
             if w in rows
         }
+
+    def names(self, dataset: ds.Dataset, newest: dict[str, str]) -> dict[str, str]:
+        """Each mod's name, read from the mod lists only for mods with no name from their newest week."""
+        known = {row["package_id"]: row for row in self.con.execute("SELECT * FROM names")}
+        stale = {p: week for p, week in newest.items() if p not in known or known[p]["week"] < week}
+        if stale:
+            say(f"  reading the names of {len(stale)} mods from their newest logs")
+            for package_id, name in mod_names(dataset, stale).items():
+                self.con.execute("INSERT OR REPLACE INTO names VALUES (?, ?, ?)", (package_id, name, stale[package_id]))
+            self.con.commit()
+            known = {row["package_id"]: row for row in self.con.execute("SELECT * FROM names")}
+        return {p: known[p]["name"] for p in newest if p in known}
+
+    def workshop_search(self, package_id: str, name: str) -> list[dict]:
+        """Steam's Workshop search hits for a mod's name."""
+        row = self.con.execute("SELECT * FROM steam_searches WHERE package_id = ?", (package_id,)).fetchone()
+        if row and row["name"] == name and self.fresh(row["searched_at"]):
+            return json.loads(row["hits"])
+        hits = self.net.workshop_search(name)
+        self.con.execute(
+            "INSERT OR REPLACE INTO steam_searches VALUES (?, ?, ?, ?)", (package_id, name, json.dumps(hits), now_iso())
+        )
+        self.con.commit()
+        return hits
 
     def cached_repo(self, key: str) -> sqlite3.Row | None:
         return self.con.execute("SELECT * FROM repos WHERE key = ?", (key,)).fetchone()
@@ -810,21 +950,26 @@ def match(
     """
     folder = data / REPOS
     say("counting the mods in the archive's logs")
-    mods = most_used(mod_counts(dataset), min_logs, top)
+    newest: dict[str, str] = {}
+    mods = most_used(mod_counts(dataset, newest), min_logs, top)
     say(f"  {len(mods)} mods in at least {min_logs} logs")
     matcher = Matcher(open_cache(folder / "repos.sqlite"), net, max_age_days)
 
-    # 1. Steam links.
-    steamdb = load_steamdb(folder, net)
-    built = steamdb_date(steamdb)
-    say(f"  RimSort's Workshop database was built on {built or 'an unknown day'}")
-    if built and dt.datetime.now(dt.UTC).date() - built > STEAMDB_STALE:
-        say("  that is over two months ago: Workshop links can reach no mod published since")
-    ids_for = workshop_index(steamdb)
-    items = matcher.workshop_items(sorted({w for package_id, _ in mods for w in ids_for.get(package_id, [])}))
+    # 1. Steam links, from a Workshop search for each mod's name.
+    names = matcher.names(dataset, {package_id: newest[package_id] for package_id, _ in mods})
+    say(f"  searching Steam's Workshop for {len(names)} mods by name")
+    ids_for: dict[str, dict[str, bool]] = {}
+    for number, (package_id, _) in enumerate(mods, 1):
+        if package_id in names:
+            ids_for[package_id] = titled(names[package_id], matcher.workshop_search(package_id, names[package_id]))
+        if number % 100 == 0 or number == len(mods):
+            say(f"  Steam: {number}/{len(mods)} mods, {sum(map(bool, ids_for.values()))} with a page of that title")
+    ids_for = leave_claimed(ids_for)
+    items = matcher.workshop_items(sorted({w for package_id, _ in mods for w in ids_for.get(package_id, {})}))
     chosen = {}
     for package_id, _ in mods:
-        item = choose_item([items[w] for w in ids_for.get(package_id, []) if w in items])
+        found = ids_for.get(package_id, {})
+        item = choose_item([items[w] for w in found if w in items], {w for w, exact in found.items() if exact})
         if item:
             chosen[package_id] = item
     say(f"  {len(chosen)} mods have a Workshop page; checking the repositories they link")
@@ -900,14 +1045,14 @@ def match(
         "rows": len(rows),
         "api_calls": net.api_calls,
         "code_searches": net.code_searches,
-        "steamdb": built or "unknown",
+        "steam_searches": net.steam_searches,
     }
     return rows, summary
 
 
 def build(
     data: Path,
-    logs: Path | None = None,
+    modlists: Path | None = None,
     top: int = 0,
     min_logs: int = 5,
     search: int = 0,
@@ -927,7 +1072,7 @@ def build(
     if not net.token:
         say("no GitHub token found: unauthenticated calls are limited to 60 an hour")
     try:
-        rows, summary = match(data, net, logs_dataset(logs), top, min_logs, search, max_age_days, code_search)
+        rows, summary = match(data, net, modlists_dataset(modlists), top, min_logs, search, max_age_days, code_search)
     except Refused:
         print(f"RESULT repos stopped_refused api_calls={net.api_calls}")
         return 2

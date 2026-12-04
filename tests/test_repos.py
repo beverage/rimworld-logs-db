@@ -1,10 +1,7 @@
 """Matching mods to their GitHub repositories. A fake stands in for Steam and GitHub."""
 
 import json
-import os
 import sqlite3
-import time
-import urllib.error
 import urllib.parse
 from collections import Counter
 
@@ -13,6 +10,7 @@ import pyarrow.parquet as pq
 import pytest
 
 from rimworld_logs_db import cli, repos
+from rimworld_logs_db.common import now_iso
 from rimworld_logs_db.layout import MOD_REPOS_KEY
 
 
@@ -55,6 +53,10 @@ def tree(full_name: str) -> str:
     return f"/repos/{full_name}/git/trees/main?recursive=1"
 
 
+def hit_item(workshop_id: str, title: str) -> dict:
+    return {"workshop_id": workshop_id, "title": title}
+
+
 def hit(full_name: str, path: str = "About/About.xml") -> dict:
     return {"repo": full_name, "path": path, "ref": "0123abc"}
 
@@ -71,7 +73,9 @@ class FakeNet:
         self.routes: dict[str, object] = {}
         self.files: dict[tuple[str, str], bytes] = {}
         self.code_hits: dict[str, list[dict]] = {}
-        self.download_error: Exception | None = None
+        self.search_pages: dict[str, list[dict]] = {}
+        self.steam_searches = 0
+        self.asked_steam: list[str] = []
 
     def api(self, path: str):
         self.api_calls += 1
@@ -96,17 +100,47 @@ class FakeNet:
 
     def steam(self, workshop_ids: list[str]) -> list[dict]:
         self.calls["steam"] += 1
+        self.asked_steam += workshop_ids
         return [self.steam_items[w] for w in workshop_ids if w in self.steam_items]
 
-    def download(self, url: str, dest) -> None:
-        if self.download_error:
-            raise self.download_error
-        raise AssertionError("the test writes steamDB.json itself")
+    def workshop_search(self, name: str) -> list[dict]:
+        self.steam_searches += 1
+        self.calls["steam_search"] += 1
+        return self.search_pages.get(name, [])
+
+
+# Each mod's name, as a log's "Loaded mods:" block prints it before the packageId.
+NAMES = {
+    "Ludeon.RimWorld": "Core",
+    "Author.Alpha": "Alpha",
+    "author.beta": "Beta",
+    "author.gamma": "Gamma",
+    "other.delta": "Delta",
+    "third.eps": "Eps",
+    "search.zeta": "Zeta Mod",
+    "author.continued": "Continued",
+    "code.eta": "Eta",
+    "code.theta": "Theta",
+    "rare.mod": "Rare",
+}
+
+
+def write_week(folder, week: str, mods: list[list[str]], names: dict[str, str] = NAMES) -> None:
+    """A modlists file holding the mods and mod_names columns, in the bucket's layout."""
+    path = folder / f"week={week}"
+    path.mkdir(parents=True)
+    table = pa.table(
+        {
+            "mods": pa.array(mods, pa.list_(pa.string())),
+            "mod_names": pa.array([[names[m] for m in log] for log in mods], pa.list_(pa.string())),
+        }
+    )
+    pq.write_table(table, path / "part-000.parquet")
 
 
 @pytest.fixture
-def logs_folder(tmp_path):
-    """Logs files holding only a mods column, in the bucket's layout."""
+def modlists_folder(tmp_path):
+    """Modlists files holding each log's mods and their names, in the bucket's layout."""
     base = [
         "Ludeon.RimWorld",
         "Author.Alpha",
@@ -119,27 +153,22 @@ def logs_folder(tmp_path):
         "code.eta",
     ]
     mods = [base + ["code.theta"]] * 5 + [base] + [["rare.mod"]] * 2
-    folder = tmp_path / "logs" / "week=2026-W47"
-    folder.mkdir(parents=True)
-    pq.write_table(pa.table({"mods": pa.array(mods, pa.list_(pa.string()))}), folder / "part-000.parquet")
-    return tmp_path / "logs"
+    write_week(tmp_path / "modlists", "2026-W47", mods)
+    return tmp_path / "modlists"
 
 
 @pytest.fixture
 def net(data):
     """A small world: a linked repository, an owner with more mods and two forks, a profile link, a search hit,
     and code search hits for a mod no Workshop page reaches."""
-    (data / "repos").mkdir(parents=True)
-    steamdb = {
-        "100": {"packageId": "Author.Alpha"},
-        "101": {"packageId": "author.alpha"},
-        "200": {"packageId": "other.delta"},
-        "300": {"packageId": "third.eps"},
-        "400": {"packageId": "search.zeta"},
-    }
-    (data / "repos" / "steamDB.json").write_text(json.dumps({"version": 1790337009, "database": steamdb}))
-
     fake = FakeNet()
+    fake.search_pages = {
+        # A re-upload that kept the name, and another mod whose title only starts with it.
+        "Alpha": [hit_item("100", "Alpha"), hit_item("101", "ALPHA "), hit_item("999", "Alpha Animals")],
+        "Delta": [hit_item("200", "Delta")],
+        "Eps": [hit_item("300", "Eps")],
+        "Zeta Mod": [hit_item("400", "Zeta Mod")],
+    }
     fake.steam_items = {
         "100": {
             "publishedfileid": "100",
@@ -152,7 +181,7 @@ def net(data):
             "publishedfileid": "101",
             "result": 1,
             "lifetime_subscriptions": 5,
-            "title": "Alpha (re-upload)",
+            "title": "ALPHA ",
             "description": "https://github.com/Copier/alpha-copy",
         },
         "200": {
@@ -251,24 +280,127 @@ def test_an_about_xml_without_a_packageid_names_no_mod():
     assert repos.about_package_id(b"<ModMetaData><name>old mod</name></ModMetaData>") is None
 
 
-def test_the_workshop_index_keys_on_the_packageid_in_lower_case():
-    steamdb = {"database": {"1": {"packageId": "A.B"}, "2": {"packageId": "a.b"}, "x": {"packageId": "c.d"}}}
-    assert repos.workshop_index(steamdb) == {"a.b": ["1", "2"]}
+def search_page(results: list[dict]) -> str:
+    """A Workshop search page as Steam serves it: the results are JSON, inside a JSON string, inside a script."""
+    query = {"state": {"data": {"eresult": 1, "total_count": len(results), "results": results}}}
+    ssr = {"route": "/workshop/browse", "loaderData": [json.dumps({"queries": [query]})]}
+    return f'<html><script type="application/json" id="valve-ssr-data" nonce="x">{json.dumps(ssr)}</script></html>'
 
 
-def test_the_database_date_comes_from_its_version_stamp():
-    assert str(repos.steamdb_date({"version": 1790337009})) == "2026-09-25"
-    assert repos.steamdb_date({}) is None
-
-
-def test_the_chosen_item_is_the_most_subscribed_that_steam_returned():
-    items = [
-        {"workshop_id": "1", "ok": 1, "subscriptions": 10},
-        {"workshop_id": "2", "ok": 0, "subscriptions": None},
-        {"workshop_id": "3", "ok": 1, "subscriptions": 900},
+def test_search_results_come_from_the_pages_data_in_steams_order():
+    page = search_page([{"publishedfileid": "7", "title": "Seven"}, {"publishedfileid": "5", "title": "A &amp; B"}])
+    assert repos.search_results(page) == [
+        {"workshop_id": "7", "title": "Seven"},
+        {"workshop_id": "5", "title": "A &amp; B"},
     ]
-    assert repos.choose_item(items)["workshop_id"] == "3"
-    assert repos.choose_item([items[1]]) is None
+    assert repos.search_results(search_page([])) == []
+
+
+def test_a_page_without_its_results_data_is_an_error_not_an_empty_search():
+    with pytest.raises(ValueError):
+        repos.search_results("<html>Sign in</html>")
+
+
+def test_hits_titled_with_the_name_or_starting_with_it_count():
+    hits = [
+        hit_item("1", "Hospitality (Continued)"),
+        hit_item("2", " <b>HOSPITALITY</b>"),
+        hit_item("3", "A &amp; B"),
+        hit_item("4", "Hospitality2"),
+        hit_item("5", "Spaceship"),
+    ]
+    assert repos.titled("Hospitality", hits) == {"1": False, "2": True}
+    assert repos.titled("a & b", hits) == {"3": True}
+    assert repos.titled("Spa", hits) == {}
+
+
+def test_a_page_titled_exactly_with_another_mods_name_is_left_to_that_mod():
+    candidates = {
+        "uuugggg.replacestuff": {"1": True, "2": False},
+        "memegoddess.replacestuff": {"2": True},
+        "smart.farming": {"3": False},
+    }
+    assert repos.leave_claimed(candidates) == {
+        "uuugggg.replacestuff": {"1": True},
+        "memegoddess.replacestuff": {"2": True},
+        "smart.farming": {"3": False},
+    }
+
+
+def test_a_page_lists_a_current_version_when_a_tag_names_1_6_or_later():
+    assert repos.supports_current(["Mod", "1.4", "1.6"])
+    assert repos.supports_current(["1.10"])
+    assert not repos.supports_current(["Mod", "1.5", "1.4"])
+    assert not repos.supports_current(["Translation", "Mod"])
+
+
+def test_names_come_from_each_mods_newest_week_and_only_those_weeks_are_read(tmp_path):
+    write_week(
+        tmp_path, "2026-W40", [["Author.Alpha", "old.only"]], {**NAMES, "Author.Alpha": "Old", "old.only": "Gone"}
+    )
+    write_week(tmp_path, "2026-W47", [["Author.Alpha"]])
+    dataset = repos.modlists_dataset(tmp_path)
+    newest: dict[str, str] = {}
+    repos.mod_counts(dataset, newest)
+    assert newest == {"author.alpha": "2026-W47", "old.only": "2026-W40"}
+    assert repos.mod_names(dataset, newest) == {"author.alpha": "Alpha", "old.only": "Gone"}
+    assert repos.mod_names(dataset, {"author.alpha": "2026-W47"}) == {"author.alpha": "Alpha"}
+
+
+def test_a_mod_printed_with_an_empty_name_takes_its_name_from_another_log(tmp_path):
+    path = tmp_path / "week=2026-W47"
+    path.mkdir()
+    table = pa.table({"mods": [["author.alpha"], ["Author.Alpha"]], "mod_names": [[""], ["Alpha"]]})
+    pq.write_table(table, path / "part-000.parquet")
+    dataset = repos.modlists_dataset(tmp_path)
+    assert repos.mod_names(dataset, {"author.alpha": "2026-W47"}) == {"author.alpha": "Alpha"}
+
+
+def workshop_item(workshop_id: str, subscriptions: int | None, *tags: str, ok: int = 1) -> dict:
+    return {"workshop_id": workshop_id, "ok": ok, "subscriptions": subscriptions, "tags": list(tags)}
+
+
+def test_the_chosen_page_lists_a_current_version_then_has_the_exact_title_then_the_most_subscribers():
+    original = workshop_item("1", 900_000, "Mod", "1.4")
+    continued = workshop_item("2", 200_000, "Mod", "1.6")
+    addon = workshop_item("3", 10_000, "Mod", "1.7")
+    gone = workshop_item("4", None, ok=0)
+    # The original keeps the exact title, but only the continuation and an add-on list 1.6 or later.
+    assert repos.choose_item([original, continued, addon, gone], {"1"})["workshop_id"] == "2"
+    # With no page on a current version, the exact title wins.
+    assert repos.choose_item([original, workshop_item("5", 999_999, "Mod", "1.5")], {"1"})["workshop_id"] == "1"
+    current_exact = workshop_item("6", 5, "Mod", "1.7")
+    assert repos.choose_item([current_exact, continued], {"6"})["workshop_id"] == "6"
+    assert repos.choose_item([gone], {"4"}) is None
+
+
+def test_a_translation_is_chosen_only_when_its_title_is_the_name():
+    translation = workshop_item("1", 50_000, "Translation", "1.7")
+    mod = workshop_item("2", 100, "Mod", "1.4")
+    assert repos.choose_item([translation, mod], {"2"})["workshop_id"] == "2"
+    assert repos.choose_item([translation], set()) is None
+    assert repos.choose_item([translation], {"1"})["workshop_id"] == "1"
+
+
+def test_a_cache_from_before_tags_were_kept_asks_steam_again(tmp_path):
+    path = tmp_path / "repos.sqlite"
+    con = sqlite3.connect(path)
+    con.execute(
+        "CREATE TABLE workshop (workshop_id TEXT PRIMARY KEY, ok INTEGER NOT NULL, title TEXT,"
+        " subscriptions INTEGER, links TEXT NOT NULL, owners TEXT NOT NULL, fetched_at TEXT NOT NULL)"
+    )
+    con.execute("INSERT INTO workshop VALUES ('7', 1, 'Seven', 3, '[]', '[]', ?)", (now_iso(),))
+    con.commit()
+    con.close()
+    fake = FakeNet()
+    fake.steam_items = {
+        "7": {"publishedfileid": "7", "result": 1, "title": "Seven", "tags": [{"tag": "Mod"}, {"tag": "1.7"}]}
+    }
+    matcher = repos.Matcher(repos.open_cache(path), fake, 30)
+    assert matcher.workshop_items(["7"])["7"]["tags"] == ["Mod", "1.7"]
+    assert fake.asked_steam == ["7"]
+    matcher.workshop_items(["7"])
+    assert fake.asked_steam == ["7"]
 
 
 def test_most_used_leaves_out_core_rare_mods_and_ties_break_by_name():
@@ -277,8 +409,8 @@ def test_most_used_leaves_out_core_rare_mods_and_ties_break_by_name():
     assert repos.most_used(counts, 5, 1) == [("a.mod", 6)]
 
 
-def test_mods_are_counted_per_log_in_lower_case(logs_folder):
-    counts = repos.mod_counts(repos.logs_dataset(logs_folder))
+def test_mods_are_counted_per_log_in_lower_case(modlists_folder):
+    counts = repos.mod_counts(repos.modlists_dataset(modlists_folder))
     assert counts["author.alpha"] == 6
     assert counts["code.theta"] == 5
     assert counts["rare.mod"] == 2
@@ -287,8 +419,8 @@ def test_mods_are_counted_per_log_in_lower_case(logs_folder):
 # The whole step.
 
 
-def test_each_source_finds_the_mods_it_should(data, logs_folder, net):
-    assert repos.build(data, logs_folder, search=5, code_search=-1, net=net) == 0
+def test_each_source_finds_the_mods_it_should(data, modlists_folder, net):
+    assert repos.build(data, modlists_folder, search=5, code_search=-1, net=net) == 0
     found = table(data)
     assert set(found) == {
         "author.alpha",
@@ -321,8 +453,8 @@ def test_each_source_finds_the_mods_it_should(data, logs_folder, net):
     assert (theta["repo"], theta["found_by"]) == ("Coder/theta", "owner_sweep")
 
 
-def test_a_fork_counts_only_when_it_renames_the_mod(data, logs_folder, net):
-    repos.build(data, logs_folder, net=net)
+def test_a_fork_counts_only_when_it_renames_the_mod(data, modlists_folder, net):
+    repos.build(data, modlists_folder, net=net)
     found = table(data)
     assert [row["repo"] for row in found["author.alpha"]] == ["Author/alpha-repo"]
     (continued,) = found["author.continued"]
@@ -335,14 +467,14 @@ def test_a_fork_counts_only_when_it_renames_the_mod(data, logs_folder, net):
     assert found["author.beta"][0]["fork_of"] is None
 
 
-def test_a_fork_is_compared_with_its_parent_not_its_network_root(data, logs_folder, net):
+def test_a_fork_is_compared_with_its_parent_not_its_network_root(data, modlists_folder, net):
     net.files[("Middle/orig-fork", "About/About.xml")] = about("author.continued")
-    repos.build(data, logs_folder, net=net)
+    repos.build(data, modlists_folder, net=net)
     assert "author.continued" not in table(data)
 
 
-def test_the_license_is_githubs_spdx_id_and_none_without_a_license_file(data, logs_folder, net, capsys):
-    repos.build(data, logs_folder, code_search=-1, net=net)
+def test_the_license_is_githubs_spdx_id_and_none_without_a_license_file(data, modlists_folder, net, capsys):
+    repos.build(data, modlists_folder, code_search=-1, net=net)
     found = table(data)
     assert found["author.alpha"][0]["license"] == "MIT"
     assert found["code.eta"][0]["license"] == "NOASSERTION"
@@ -351,8 +483,8 @@ def test_the_license_is_githubs_spdx_id_and_none_without_a_license_file(data, lo
     assert "reading the license" not in capsys.readouterr().err
 
 
-def test_code_search_reads_root_about_xml_only_and_sweeps_each_hits_owner(data, logs_folder, net):
-    repos.build(data, logs_folder, code_search=-1, net=net)
+def test_code_search_reads_root_about_xml_only_and_sweeps_each_hits_owner(data, modlists_folder, net):
+    repos.build(data, modlists_folder, code_search=-1, net=net)
     found = table(data)
     assert [row["repo"] for row in found["code.eta"]] == ["Coder/eta"]
     assert net.calls[("raw", "Pack/modpack")] == 0
@@ -362,59 +494,62 @@ def test_code_search_reads_root_about_xml_only_and_sweeps_each_hits_owner(data, 
     assert net.calls[("code", "author.beta")] == 0
 
 
-def test_code_search_stops_at_the_count_asked_for(data, logs_folder, net):
-    repos.build(data, logs_folder, code_search=1, net=net)
+def test_code_search_stops_at_the_count_asked_for(data, modlists_folder, net):
+    repos.build(data, modlists_folder, code_search=1, net=net)
     assert net.calls["code"] == 1
     assert "code.eta" in table(data)
 
 
-def test_code_search_is_off_unless_asked_for(data, logs_folder, net):
-    repos.build(data, logs_folder, net=net)
+def test_code_search_is_off_unless_asked_for(data, modlists_folder, net):
+    repos.build(data, modlists_folder, net=net)
     assert net.calls["code"] == 0
     assert "code.eta" not in table(data)
 
 
-def test_an_archived_copy_loses_primary_to_a_live_one_even_if_pushed_later(data, logs_folder, net):
-    repos.build(data, logs_folder, net=net)
+def test_an_archived_copy_loses_primary_to_a_live_one_even_if_pushed_later(data, modlists_folder, net):
+    repos.build(data, modlists_folder, net=net)
     rows = {row["repo"]: row["is_primary"] for row in table(data)["author.gamma"]}
     assert rows == {"Author/gamma-new": True, "Author/gamma-old": False}
 
 
-def test_name_search_is_off_unless_asked_for(data, logs_folder, net):
-    repos.build(data, logs_folder, net=net)
+def test_name_search_is_off_unless_asked_for(data, modlists_folder, net):
+    repos.build(data, modlists_folder, net=net)
     assert "search.zeta" not in table(data)
 
 
-def test_a_second_run_reuses_every_answer(data, logs_folder, net, capsys):
-    repos.build(data, logs_folder, search=5, code_search=-1, net=net)
+def test_a_second_run_reuses_every_answer(data, modlists_folder, net, capsys):
+    repos.build(data, modlists_folder, search=5, code_search=-1, net=net)
     first = table(data)
     before = Counter(net.calls)
-    assert repos.build(data, logs_folder, search=5, code_search=-1, net=net) == 0
+    assert repos.build(data, modlists_folder, search=5, code_search=-1, net=net) == 0
     assert net.calls == before
     assert table(data) == first
     assert "RESULT repos ok mods=9 matched=8" in capsys.readouterr().out
 
 
-def test_a_zero_max_age_asks_again(data, logs_folder, net):
-    repos.build(data, logs_folder, net=net)
+def test_a_zero_max_age_asks_again(data, modlists_folder, net):
+    repos.build(data, modlists_folder, net=net)
     before = net.calls["steam"]
-    repos.build(data, logs_folder, max_age_days=0, net=net)
+    repos.build(data, modlists_folder, max_age_days=0, net=net)
     assert net.calls["steam"] > before
 
 
-def test_a_failed_download_uses_the_copy_on_disk(data, logs_folder, net, capsys):
-    old = time.time() - 8 * 86400
-    os.utime(data / "repos" / "steamDB.json", (old, old))
-    net.download_error = urllib.error.URLError("offline")
-    assert repos.build(data, logs_folder, net=net) == 0
-    assert "author.alpha" in table(data)
-    assert "steamdb=2026-09-25" in capsys.readouterr().out
+def test_pages_titled_with_the_name_or_starting_with_it_are_read(data, modlists_folder, net):
+    repos.build(data, modlists_folder, net=net)
+    assert {"100", "101", "999", "200", "300", "400"} <= set(net.asked_steam)
+    # Alpha Animals starts with Alpha, but the page titled Alpha is chosen.
+    assert table(data)["author.alpha"][0]["workshop_id"] == 100
+    # Steam did not return item 300, and no page is titled Theta: neither mod has a Workshop id.
+    assert "third.eps" not in table(data)
+    assert table(data)["author.beta"][0]["workshop_id"] is None
 
 
-def test_with_no_copy_a_failed_download_stops_the_step(data, logs_folder, net, capsys):
-    (data / "repos" / "steamDB.json").unlink()
-    net.download_error = urllib.error.URLError("offline")
-    assert repos.build(data, logs_folder, net=net) == 1
+def test_a_failing_workshop_search_stops_the_step(data, modlists_folder, net, capsys):
+    def offline(name):
+        raise repos.GiveUp("Steam's Workshop search: still failing")
+
+    net.workshop_search = offline
+    assert repos.build(data, modlists_folder, net=net) == 1
     assert "RESULT repos failed" in capsys.readouterr().out
 
 
@@ -434,8 +569,8 @@ def test_a_cache_from_before_forks_were_read_sweeps_every_owner_again(tmp_path):
     assert con.execute("SELECT COUNT(*) FROM owners").fetchone()[0] == 0
 
 
-def test_a_cache_from_before_licenses_were_kept_asks_github_once_per_repository(data, logs_folder, net, capsys):
-    repos.build(data, logs_folder, net=net)
+def test_a_cache_from_before_licenses_were_kept_asks_github_once_per_repository(data, modlists_folder, net, capsys):
+    repos.build(data, modlists_folder, net=net)
     first = table(data)
     con = sqlite3.connect(data / "repos" / "repos.sqlite")
     con.execute("UPDATE repos SET license = NULL")
@@ -447,29 +582,29 @@ def test_a_cache_from_before_licenses_were_kept_asks_github_once_per_repository(
     capsys.readouterr()
 
     before = net.calls["api"]
-    repos.build(data, logs_folder, net=net)
+    repos.build(data, modlists_folder, net=net)
     assert net.calls["api"] - before == len(in_table)
     assert f"reading the license of {len(in_table)} repositories" in capsys.readouterr().err
     assert table(data) == first
 
     # A repository GitHub no longer has keeps no license, and the next run asks for it again.
     before = net.calls["api"]
-    repos.build(data, logs_folder, net=net)
+    repos.build(data, modlists_folder, net=net)
     assert net.calls["api"] - before == len(in_table - answered)
 
 
-def test_the_command_writes_the_table_and_a_result_line(data, logs_folder, net, monkeypatch, capsys):
+def test_the_command_writes_the_table_and_a_result_line(data, modlists_folder, net, monkeypatch, capsys):
     monkeypatch.setattr(repos, "Net", lambda token, rps: net)
-    assert cli.main(["--data", str(data), "repos", "--logs", str(logs_folder), "--top", "2"]) == 0
+    assert cli.main(["--data", str(data), "repos", "--modlists", str(modlists_folder), "--top", "2"]) == 0
     assert "RESULT repos ok mods=2 matched=2 steam_link=1 owner_sweep=1" in capsys.readouterr().out
     assert (data / MOD_REPOS_KEY).is_file()
 
 
 def test_the_command_searches_code_for_every_unmatched_mod_when_asked_for_all(
-    data, logs_folder, net, monkeypatch, capsys
+    data, modlists_folder, net, monkeypatch, capsys
 ):
     monkeypatch.setattr(repos, "Net", lambda token, rps: net)
-    assert cli.main(["--data", str(data), "repos", "--logs", str(logs_folder), "--code-search", "all"]) == 0
+    assert cli.main(["--data", str(data), "repos", "--modlists", str(modlists_folder), "--code-search", "all"]) == 0
     out = capsys.readouterr().out
     assert "matched=7 steam_link=1 owner_sweep=5 code_search=1" in out
     assert "code_searches=3" in out

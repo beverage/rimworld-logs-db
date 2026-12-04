@@ -37,13 +37,13 @@ duckdb rimworld-logs.duckdb
 .read sql/views.sql
 ```
 
-The views are saved in `rimworld-logs.duckdb`. Next time, `duckdb rimworld-logs.duckdb` is the whole setup.
+The views are saved in `rimworld-logs.duckdb`. Next time, `duckdb rimworld-logs.duckdb` is the whole setup. A database file set up before 4 December 2026 has no `modlists` view: run `.read sql/views.sql` in it once more.
 
 **3. Check it works.**
 
 ```sql
 SELECT count(*) AS logs, min(created_at) AS oldest, max(created_at) AS newest
-FROM logs;
+FROM modlists;
 ```
 
 That query also tells you what the archive currently covers. It grows as older weeks are loaded.
@@ -52,7 +52,8 @@ That query also tells you what the archive currently covers. It grows as older w
 
 | Table | One row per | Use it for |
 |---|---|---|
-| `logs` | uploaded log | game version, mod list, DLC, upload time, and the full log text |
+| `logs` | uploaded log | game version, mod list, DLC, upload time, uploader, and the full log text |
+| `modlists` | uploaded log | the same mod list, DLC, game version and upload time without the text, plus each mod's name: the fast table for questions about mods |
 | `HugslibLogs` | uploaded log | the log's id and upload time, for joining to the patch tables |
 | `ActivePatches` | log and patch | which Harmony patches were active in which log |
 | `HarmonyPatches` | distinct patch | the patched method, the patch method, its kind and priority |
@@ -67,7 +68,7 @@ Logs by game version:
 
 ```sql
 SELECT game_version, count(*) AS logs
-FROM logs
+FROM modlists
 GROUP BY game_version
 ORDER BY logs DESC
 LIMIT 10;
@@ -77,7 +78,7 @@ How many logs load a mod, by its packageId:
 
 ```sql
 SELECT count(*) AS logs
-FROM logs
+FROM modlists
 WHERE list_contains(mods, 'OskarPotocki.VanillaFactionsExpanded.Core');
 ```
 
