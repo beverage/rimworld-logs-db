@@ -43,3 +43,10 @@ def test_since_takes_a_date_on_the_command_line():
     args = cli.build_parser().parse_args(["run", "--since", "2026-05-19"])
     assert args.since == "2026-05-19"
     assert week_of(f"{args.since}T00:00:00Z") == "2026-W21"
+
+
+def test_a_part_packed_before_the_run_is_uploaded_and_counted(archive, folder_bucket, capsys):
+    # The daily job packs the open week with `pack`, then lets `run` upload it.
+    assert cli.main(["--data", str(archive.data), "run", "--no-supabase"]) == 0
+    assert "RESULT run ok weeks_done=0 parts=1 synced=0" in capsys.readouterr().out
+    assert (folder_bucket.root / "logs" / archive.shard).is_file()

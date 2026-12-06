@@ -63,10 +63,10 @@ def run(
     bucket.ensure_current(con, client, bucket_name)
     if not no_supabase:
         supabase.sync_removed(con, env, data)
-    # A part packed by an earlier run that stopped before uploading it.
-    bucket.push_parts(con, data, client, bucket_name, keep_local=False)
+    # A part packed and not yet uploaded: by an earlier run that stopped, or by `pack` on its own.
+    pushed = bucket.push_parts(con, data, client, bucket_name, keep_local=False)[0]
 
-    finished = pushed = synced = 0
+    finished = synced = 0
     while not weeks or finished < weeks:
         newest = next_week(con, oldest)
         if newest is None:
