@@ -14,7 +14,7 @@ import urllib.request
 
 from botocore.exceptions import ClientError
 
-from rimworld_logs_db import bucket, settings
+from rimworld_logs_db import bucket, settings, supabase
 from rimworld_logs_db.common import ConfigError
 
 TEST_KEY = "_check/hello.txt"
@@ -39,7 +39,11 @@ def attempt(name: str, call) -> bool:
 def check_supabase(env: dict[str, str]) -> bool:
     request = urllib.request.Request(
         env["SUPABASE_URL"].rstrip("/") + "/rest/v1/logs?select=id&limit=1",
-        headers={"apikey": env["SUPABASE_SECRET_KEY"], "User-Agent": settings.USER_AGENT},
+        headers={
+            "apikey": env["SUPABASE_SECRET_KEY"],
+            "User-Agent": settings.USER_AGENT,
+            "Accept-Profile": supabase.SCHEMA,
+        },
     )
     try:
         with urllib.request.urlopen(request, timeout=30) as response:

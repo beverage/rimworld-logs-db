@@ -43,6 +43,15 @@ def test_the_upsert_carries_the_key_on_the_apikey_header(con, fake_supabase):
     assert "authorization" not in headers
 
 
+def test_every_request_names_the_public_schema(con, data, fake_supabase):
+    # The fake answers a request without the profile headers from another schema, as the project does.
+    add_packed(con, 1)
+    assert supabase.sync_logs(con, fake_supabase.env) == 1
+    assert supabase.sync_removed(con, fake_supabase.env, data) == (0, 0)
+    assert fake_supabase.posts[0][1]["content-profile"] == "public"
+    assert fake_supabase.posts[0][1]["accept-profile"] == "public"
+
+
 def test_a_row_holds_the_logs_facts_and_not_its_text(con, fake_supabase):
     add_packed(con, 2)
     supabase.sync_logs(con, fake_supabase.env)
@@ -73,9 +82,11 @@ def test_a_log_is_sent_once(con, fake_supabase):
 
 def test_a_missing_table_is_a_configuration_error(con, fake_supabase):
     add_packed(con, 1)
-    fake_supabase.reply = (404, b'{"code":"PGRST205","message":"Could not find the table"}')
-    with pytest.raises(ConfigError, match="supabase-schema.sql"):
+    message = "Could not find the table 'public.logs' in the schema cache"
+    fake_supabase.reply = (404, ('{"code":"PGRST205","message":"' + message + '"}').encode("utf-8"))
+    with pytest.raises(ConfigError, match="supabase-schema.sql") as raised:
         supabase.sync_logs(con, fake_supabase.env)
+    assert message in str(raised.value)
 
 
 def test_a_refused_batch_stays_unsent(con, fake_supabase):

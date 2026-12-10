@@ -136,6 +136,9 @@ def fake_supabase(tmp_path, monkeypatch):
     Upserts into `logs` are recorded in `posts`, the `removed_logs` table is
     kept in `removed`, and reads and row deletions are recorded in `gets` and
     `deletes`. Set `reply` to a (status, body) pair to make every POST fail.
+    Like a project that exposes more schemas than `public`, it answers a
+    request that does not name `public` on its profile header from another
+    schema, where neither table exists.
     """
     state = SimpleNamespace(posts=[], removed={}, gets=[], deletes=[], reply=None)
 
@@ -149,8 +152,19 @@ def fake_supabase(tmp_path, monkeypatch):
             self.end_headers()
             self.wfile.write(body)
 
+        def outside_public(self, header: str) -> bool:
+            """Answer as PostgREST does when the profile header does not name `public`."""
+            if self.headers.get(header) == "public":
+                return False
+            table = urllib.parse.urlsplit(self.path).path.rsplit("/", 1)[-1]
+            message = f"Could not find the table 'graphql_public.{table}' in the schema cache"
+            self.respond(404, json.dumps({"code": "PGRST205", "message": message}).encode("utf-8"))
+            return True
+
         def do_POST(self):
             rows = json.loads(self.rfile.read(int(self.headers.get("Content-Length", "0"))))
+            if self.outside_public("Content-Profile"):
+                return
             if state.reply:
                 return self.respond(*state.reply)
             if self.path.startswith("/rest/v1/removed_logs"):
@@ -161,6 +175,8 @@ def fake_supabase(tmp_path, monkeypatch):
             self.respond(201)
 
         def do_GET(self):
+            if self.outside_public("Accept-Profile"):
+                return
             state.gets.append(self.path)
             query = urllib.parse.parse_qs(urllib.parse.urlsplit(self.path).query)
             offset, limit = int(query.get("offset", ["0"])[0]), int(query["limit"][0])
@@ -168,6 +184,8 @@ def fake_supabase(tmp_path, monkeypatch):
             self.respond(200, json.dumps(listed).encode("utf-8"))
 
         def do_DELETE(self):
+            if self.outside_public("Content-Profile"):
+                return
             state.deletes.append((self.path, self.headers.get("apikey")))
             self.respond(204)
 
