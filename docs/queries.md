@@ -29,6 +29,22 @@ GROUP BY week
 ORDER BY week;
 ```
 
+The same day by day, with everything before 1.6 in one column. These are the numbers behind the 1.7 adoption chart, which starts a month before the 1.7 unstable branch opened on 12 October 2026. Version 1.7 was released on 3 December at 21:20 UTC:
+
+```sql
+SELECT CAST(created_at AT TIME ZONE 'UTC' AS DATE) AS day,
+       count(*) AS logs,
+       round(100.0 * count(*) FILTER (WHERE game_version LIKE '1.7.%') / count(*), 1) AS pct_1_7,
+       round(100.0 * count(*) FILTER (WHERE game_version LIKE '1.6.%') / count(*), 1) AS pct_1_6,
+       round(100.0 * count(*) FILTER (WHERE game_version < '1.6') / count(*), 1) AS pct_older
+FROM modlists
+WHERE created_at >= TIMESTAMPTZ '2026-09-12 00:00:00+00'
+GROUP BY day
+ORDER BY day;
+```
+
+`AT TIME ZONE 'UTC'` matters: without it DuckDB splits the days at midnight in your computer's time zone. The last row is a day still filling up. A log with no version line counts in `logs` and in none of the shares, so a row can add up to slightly less than 100.
+
 Which uploader players on each version use:
 
 ```sql
