@@ -44,7 +44,7 @@ import pyarrow.parquet as pq
 from .common import now_iso, parse_time, say, week_of
 from .index_db import open_db
 from .layout import LOGS, MODLISTS, PATCH_TABLES, part_paths, staged_path
-from .parsing import Patch, decode, namespace_of, parse_log, parse_patches, patch_key
+from .parsing import PARSER, Patch, decode, namespace_of, parse_log, parse_patches, patch_key
 
 # Sorted ids delta-encode to a fraction of a byte a row; a dictionary would undo that.
 ACTIVE_PATCHES_ENCODING = {
@@ -396,7 +396,10 @@ class Packer:
             "UPDATE gists SET state = 'packed', shard = ?, log_no = ? WHERE id = ?",
             [(shard, log_no, gist_id) for gist_id, _, log_no in done],
         )
-        con.execute("INSERT OR REPLACE INTO parts (shard, logs, uploaded_at) VALUES (?, ?, NULL)", (shard, len(done)))
+        con.execute(
+            "INSERT OR REPLACE INTO parts (shard, logs, uploaded_at, parser) VALUES (?, ?, NULL, ?)",
+            (shard, len(done), PARSER),
+        )
         con.commit()
         if not self.keep_staging:
             for _, staged, _ in done:

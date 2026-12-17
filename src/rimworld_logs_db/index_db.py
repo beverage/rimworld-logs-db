@@ -69,6 +69,8 @@ ADDED_COLUMNS = (
     ("gists", "log_no", "INTEGER"),
     ("gists", "synced", "INTEGER NOT NULL DEFAULT 0"),
     ("removed", "sha256", "TEXT"),
+    # parsing.PARSER when the part's mod lists were read. Empty means 1.
+    ("parts", "parser", "INTEGER"),
 )
 
 

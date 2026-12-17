@@ -16,8 +16,9 @@ One module per step of the pipeline, in the order the data moves:
     removal    remove  take one log out on request
     pipeline   run     the steps above, week by week; and status
 
-Two more read what is already in the bucket:
+Three more read what is already in the bucket:
 
+    reparse    reparse   read packed logs' mod lists again after a parser fix
     identify   identify  tie each mod to its Workshop ids and DLLs
     repos      repos     match the mods to their GitHub repositories
 

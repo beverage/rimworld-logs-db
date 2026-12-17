@@ -12,7 +12,7 @@ import os
 import sqlite3
 from pathlib import Path
 
-from . import bucket, download, identify, listing, packing, pipeline, removal, repos, supabase
+from . import bucket, download, identify, listing, packing, pipeline, removal, reparse, repos, supabase
 from .common import ConfigError, OutOfDate, UploadError, say
 from .settings import DATA_VARIABLE, DEFAULT_DATA, RELEASE_1_6
 
@@ -148,6 +148,18 @@ def build_parser() -> argparse.ArgumentParser:
     tie.add_argument("--limit", type=int, default=0, help="stop after reading this many parts")
     tie.set_defaults(run=lambda a: identify.identify(a.yield_to, a.limit))
 
+    again = commands.add_parser("reparse", help="read packed logs' mod lists again, after a fix to the parser")
+    again.add_argument(
+        "--yield-to",
+        action="append",
+        default=[],
+        metavar="UNIT",
+        help="wait while this systemd user unit runs; may be given more than once",
+    )
+    again.add_argument("--limit", type=int, default=0, help="stop after this many parts")
+    again.add_argument("--level", type=int, default=9, help="zstd level for the rewritten files")
+    again.set_defaults(run=lambda a: reparse.reparse(a.data, a.yield_to, a.limit, a.level))
+
     status = commands.add_parser("status", help="counts by state and disk use")
     status.set_defaults(run=lambda a: pipeline.status(a.data))
     return parser
@@ -158,7 +170,7 @@ def main(argv: list[str] | None = None) -> int:
     args.data = args.data.expanduser()
     try:
         return args.run(args)
-    except (OSError, sqlite3.Error, ConfigError, UploadError, OutOfDate) as exc:
+    except (OSError, sqlite3.Error, ConfigError, UploadError, OutOfDate, reparse.Mismatch) as exc:
         say(f"error: {exc}")
         return 1
     except Exception as exc:

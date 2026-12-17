@@ -46,6 +46,7 @@ The package has one module per step of the pipeline:
 | `pipeline.py` | `run`, which chains the steps week by week, and `status` |
 | `repos.py` | `repos`: matches the archive's mods to their GitHub repositories, as the `mod_repos` table |
 | `identify.py` | `identify`: reads each mod's Workshop ids and DLLs off the logs in the bucket |
+| `reparse.py` | `reparse`: reads packed logs' mod lists again after a fix to the parser |
 | `backfill.py` | gives each part uploaded before modlists files existed its modlists file, run once by `scripts/backfill_modlists.py` |
 
 Five smaller modules support those: `index_db.py` (the local SQLite index), `layout.py` (where files live on disk and in the bucket), `settings.py` (names, defaults and the env file), `common.py` (messages, timestamps and errors) and `cli.py` (the command line).
@@ -82,6 +83,7 @@ A bucket created in R2's EU jurisdiction is served only from the `.eu.` host. Th
 | `uv run rimworld-logs-db status` | Counts by state, and what is waiting to upload or sync. |
 | `uv run rimworld-logs-db repos --code-search all --push` | Rebuilds the `mod_repos` table and uploads it. Code search makes a full run take more than a day. See [repos.md](repos.md). |
 | `uv run rimworld-logs-db identify` | Reads each mod's Workshop ids and DLLs off the parts not yet read. See below. |
+| `uv run rimworld-logs-db reparse` | Reads the mod lists of parts made by an older parser again. See below. |
 
 `run` chains four steps that also exist as commands of their own, for redoing one by hand: `fetch`, `pack`, `push` and `sync`. Every command resumes where an earlier one stopped. The week still in progress is skipped, because uploads are still arriving for it.
 
@@ -141,6 +143,7 @@ erDiagram
     text shard PK
     integer logs
     text uploaded_at
+    integer parser "parsing.PARSER when its mod lists were read; empty means 1"
   }
   removed {
     text id PK
@@ -187,6 +190,20 @@ It never opens `index.sqlite` and changes no other file, so it can run beside th
 ```
 uv run rimworld-logs-db identify --yield-to rimworld-logs-db-daily.service
 ```
+
+## Reading the mod lists again after a parser fix
+
+A log's mod list is read when its week is packed, and kept in the part's `logs` and `modlists` files, the index's `facts` and the Supabase `logs` table. When a change to `parsing.py` makes `parse_log` read lists differently, raise `PARSER` there. `reparse` then reads every part packed by an older parser again and corrects all four.
+
+1. Deploy the new code between runs, so the parts packed from then on are right.
+2. `uv run rimworld-logs-db reparse --limit 1`, on the machine that holds the index. It takes `--yield-to` as `identify` does.
+3. `uv run rimworld-logs-db reparse`. A run that stops is started the same way, and goes on with the parts it has not done.
+4. `uv run rimworld-logs-db identify`. The rewritten logs files have new ETags, so it reads those parts again. Its tables stay right until then.
+5. `uv run python scripts/check_bucket.py`.
+
+A rewritten logs file is compared with the old one before it replaces it: every column but `mods`, `mod_count` and `dlcs` must be unchanged, and no list may lose or reorder a mod it had. A part is downloaded whole to the system's temporary folder, up to about 180 MB, and its two new files are written beside it.
+
+It can run beside the daily job, which only adds parts. Never run it at the same time as `remove`: a log removed in the seconds between its last check and its upload would be back in the part.
 
 ## Giving old parts a modlists file
 
@@ -248,7 +265,7 @@ Run `remove` between runs. If a `run` is working on the same week at that moment
 uv run pytest
 ```
 
-The suite is 191 tests and takes about 13 seconds. Three download tests wait out real pauses of two to four seconds each, which is most of that time.
+The suite is 204 tests and takes about 13 seconds. Three download tests wait out real pauses of two to four seconds each, which is most of that time.
 
 No test touches GitHub, R2 or Supabase. A local HTTP server stands in for GitHub's raw file host, another for Supabase's REST interface, and a folder for the bucket. Those fixtures are in `tests/conftest.py`, along with `archive`, which packs six made-up logs into a part for the packing and removal tests to work on.
 
@@ -260,6 +277,7 @@ No test touches GitHub, R2 or Supabase. A local HTTP server stands in for GitHub
 | `test_packing.py` | the six Parquet files of a part, the size of modlists' row groups, and the patch numbering |
 | `test_backfill.py` | building an old part's modlists file from its logs file, and what stops it |
 | `test_identify.py` | reading Workshop ids and DLLs off logs, and which parts are read again |
+| `test_reparse.py` | correcting a part's mod lists in all four places, the checks before an upload, and a run that stops halfway |
 | `test_supabase.py` | upserting log rows, and merging the removed list both ways |
 | `test_removal.py` | removing a log on disk, in the bucket and before it was ever listed |
 | `test_pipeline.py` | which week a run takes next, and its date bound |

@@ -19,6 +19,10 @@ from __future__ import annotations
 import hashlib
 import re
 
+# Raise this when `parse_log` reads a mod list differently: `reparse` then reads the packed logs again.
+# 1 allowed one version mark after a packageId, with no brackets in it.
+PARSER = 2
+
 # "Name(packageId)[v:1.2][mv:1.2]: assemblies". The name may hold parentheses of its
 # own, so the packageId is the last parenthesised token before the colon. Any number
 # of version marks follows it, and a mark may hold brackets: "[mv:[1.2.3]1.2.3]".
@@ -61,6 +65,11 @@ def loaded_mods(text: str) -> tuple[list[str], list[str]]:
     return [match["package"] for match in found], [match["name"].strip() for match in found]
 
 
+def dlcs_of(mods: list[str]) -> list[str]:
+    """The DLC in a mod list, by the last part of their packageIds."""
+    return sorted(m[len(DLC_PREFIX) :] for m in mods if m.lower().startswith(DLC_PREFIX))
+
+
 def parse_log(text: str) -> dict:
     """Facts read off a HugsLib log: its mod list and the mods' names, DLC, game version and size."""
     mods, names = loaded_mods(text)
@@ -69,7 +78,7 @@ def parse_log(text: str) -> dict:
         "mods": mods,
         "mod_names": names,
         "mod_count": len(mods),
-        "dlcs": sorted(m[len(DLC_PREFIX) :] for m in mods if m.lower().startswith(DLC_PREFIX)),
+        "dlcs": dlcs_of(mods),
         "game_version": version[1] if version else None,
         "game_rev": int(version[2]) if version else None,
         "trimmed": TRIM_MARK in text,

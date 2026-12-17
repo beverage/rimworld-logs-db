@@ -34,7 +34,7 @@ takes a log out of the part, and the next run writes them again.
 
 A part whose files were made from the logs file now in the bucket, by the rules
 below, is skipped. So a run that stops is started again, and a later run reads
-only new parts and the parts `remove` has rewritten.
+only new parts and the parts `remove` or `reparse` has rewritten.
 
 It reads the bucket and writes those two files, and nothing else: it never
 opens index.sqlite, so it can run beside the daily job. `--yield-to` makes it
@@ -196,7 +196,7 @@ def yielding(units: list[str], pause: float = YIELD_PAUSE) -> Callable[[], None]
 
 
 def source_tag(client, name: str, shard: str) -> str:
-    """What names the logs file now in the bucket: it changes when `remove` rewrites the part."""
+    """What names the logs file now in the bucket: it changes when `remove` or `reparse` rewrites the part."""
     return client.head_object(Bucket=name, Key=bucket_key(LOGS, shard))["ETag"].strip('"')
 
 
@@ -257,7 +257,7 @@ def identify_parts(
         except (OSError, pa.ArrowException) as exc:
             failure = exc
         if source_tag(client, name, shard) != tag:
-            # `remove` rewrote the part while it was being read, which can also make the read fail.
+            # `remove` or `reparse` rewrote the part while it was being read, which can also make the read fail.
             # Its files wait for the next run.
             say(f"  {shard}: changed while it was read; left for the next run")
             counts["changed"] += 1
