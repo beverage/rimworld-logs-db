@@ -45,6 +45,7 @@ The package has one module per step of the pipeline:
 | `removal.py` | `remove`: takes one log out |
 | `pipeline.py` | `run`, which chains the steps week by week, and `status` |
 | `repos.py` | `repos`: matches the archive's mods to their GitHub repositories, as the `mod_repos` table |
+| `identify.py` | `identify`: reads each mod's Workshop ids and DLLs off the logs in the bucket |
 | `backfill.py` | gives each part uploaded before modlists files existed its modlists file, run once by `scripts/backfill_modlists.py` |
 
 Five smaller modules support those: `index_db.py` (the local SQLite index), `layout.py` (where files live on disk and in the bucket), `settings.py` (names, defaults and the env file), `common.py` (messages, timestamps and errors) and `cli.py` (the command line).
@@ -80,6 +81,7 @@ A bucket created in R2's EU jurisdiction is served only from the `.eu.` host. Th
 | `uv run rimworld-logs-db remove <gist link>` | Takes one log out of the archive. See below. |
 | `uv run rimworld-logs-db status` | Counts by state, and what is waiting to upload or sync. |
 | `uv run rimworld-logs-db repos --code-search all --push` | Rebuilds the `mod_repos` table and uploads it. Code search makes a full run take more than a day. See [repos.md](repos.md). |
+| `uv run rimworld-logs-db identify` | Reads each mod's Workshop ids and DLLs off the parts not yet read. See below. |
 
 `run` chains four steps that also exist as commands of their own, for redoing one by hand: `fetch`, `pack`, `push` and `sync`. Every command resumes where an earlier one stopped. The week still in progress is skipped, because uploads are still arriving for it.
 
@@ -168,11 +170,23 @@ patches/HarmonyPatches/week=2026-W46/part-000.parquet
 patches/HarmonyPatchNamespaces/week=2026-W46/part-000.parquet
 state/index.sqlite
 repos/mod_repos.parquet
+identify/workshop_ids/week=2026-W46/part-000.parquet
+identify/assemblies/week=2026-W46/part-000.parquet
 ```
 
 A week normally has one part. A second part appears when logs for that week are fetched later, for example after retrying failed downloads.
 
 `modlists` repeats each log's mod list, DLC, game version and upload time from `logs`, adds the name each mod was printed under, and leaves out the text. `logs` keeps 64 logs to a row group, so a text search can skip to the logs it wants, and that cuts its `mods` column into about 4,000 pieces, each a request of its own. `modlists` keeps up to 2,048 logs to a row group, so reading every mod list takes about 250 requests.
+
+## Reading Workshop ids and DLLs off the logs
+
+`identify` reads every log's text in the bucket and writes the two files behind `mod_workshop_ids` and `mod_assemblies` for each part. It is not part of `run`. Run it again whenever you want the new parts read: a part is skipped when its two files were made from the logs file now in the bucket, by the current rules. They record that logs file's ETag, so a part that `remove` has rewritten is read again. The files hold counts and days, and no log ids.
+
+It never opens `index.sqlite` and changes no other file, so it can run beside the daily job. On a machine with other work, name the systemd user units it should give way to, and it waits between two row groups while one of them runs:
+
+```
+uv run rimworld-logs-db identify --yield-to rimworld-logs-db-daily.service
+```
 
 ## Giving old parts a modlists file
 
@@ -216,6 +230,8 @@ The dry run downloads the week's files, reports how many rows would go, and chan
 3. Adds the gist id and the log's content hash to the `removed_logs` table in Supabase, and to the local index. This works for a log the index has not reached yet.
 4. Copies the updated index to the bucket.
 
+It also deletes the part's two `identify` files, whose counts include the log. Run `identify` afterwards to write them again without it; until then that part is missing from `mod_workshop_ids` and `mod_assemblies`.
+
 The Supabase table is the list's home, because the local index can be lost or rebuilt. `index` and `run` copy the table down before they list anything, so a fresh index on any machine still refuses a removed log. `fetch` also discards a download whose hash is on the list, which catches the same log uploaded again under a new id. If `index` cannot read the table it stops; `--no-supabase` overrides that.
 
 The patch dictionary is not rewritten. It lists mods' patch methods, which are not about any player, and its numbers must stay fixed.
@@ -232,7 +248,7 @@ Run `remove` between runs. If a `run` is working on the same week at that moment
 uv run pytest
 ```
 
-The suite is 161 tests and takes about 13 seconds. Three download tests wait out real pauses of two to four seconds each, which is most of that time.
+The suite is 191 tests and takes about 13 seconds. Three download tests wait out real pauses of two to four seconds each, which is most of that time.
 
 No test touches GitHub, R2 or Supabase. A local HTTP server stands in for GitHub's raw file host, another for Supabase's REST interface, and a folder for the bucket. Those fixtures are in `tests/conftest.py`, along with `archive`, which packs six made-up logs into a part for the packing and removal tests to work on.
 
@@ -243,6 +259,7 @@ No test touches GitHub, R2 or Supabase. A local HTTP server stands in for GitHub
 | `test_download.py` | one download: success, a short body, refusals, retries, the removed list |
 | `test_packing.py` | the six Parquet files of a part, the size of modlists' row groups, and the patch numbering |
 | `test_backfill.py` | building an old part's modlists file from its logs file, and what stops it |
+| `test_identify.py` | reading Workshop ids and DLLs off logs, and which parts are read again |
 | `test_supabase.py` | upserting log rows, and merging the removed list both ways |
 | `test_removal.py` | removing a log on disk, in the bucket and before it was ever listed |
 | `test_pipeline.py` | which week a run takes next, and its date bound |

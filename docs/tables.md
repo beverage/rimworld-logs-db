@@ -1,6 +1,6 @@
 # Tables
 
-Seven views, created by [sql/views.sql](../sql/views.sql). `logs` holds everything about a log. `modlists` holds the same mod lists without the text, and is the one to query about mods. Four hold the Harmony patch list in a compact, joinable form. `mod_repos` maps mods to their GitHub repositories and is described on [a page of its own](repos.md).
+Nine views, created by [sql/views.sql](../sql/views.sql). `logs` holds everything about a log. `modlists` holds the same mod lists without the text, and is the one to query about mods. Four hold the Harmony patch list in a compact, joinable form. `mod_workshop_ids` and `mod_assemblies` tie each packageId to its Steam Workshop items and its DLLs. `mod_repos` maps mods to their GitHub repositories and is described on [a page of its own](repos.md).
 
 ```mermaid
 erDiagram
@@ -161,3 +161,50 @@ These limits come from how HugsLib prints its patch list. No query can work arou
 - **Long logs are cut.** Unless the player allows unlimited size, the uploader keeps the first 10,000 lines. The mod list and patch list come before the log body, so they survive the cut. Errors late in a long session do not.
 - **A few logs have no version line.** In one week of 2,123 logs, 9 had a null `game_version`.
 - **The mod list is what was active at upload.** It says nothing about mods the player removed before sharing.
+
+## mod_workshop_ids
+
+Which Steam Workshop items a packageId belongs to, read off the logs themselves. A Workshop mod's folder is named after its id, so a log line that shows the folder and the mod together ties the two. One row per packageId, item, kind of evidence and part.
+
+| Column | Type | Meaning |
+|---|---|---|
+| `package_id` | text | The mod's packageId, in lower case. |
+| `workshop_id` | integer | The Workshop item: `https://steamcommunity.com/sharedfiles/filedetails/?id=<workshop_id>`. |
+| `evidence` | text | `listed`: the game printed the packageId beside its folder, which it does for every installed mod when it rebuilds its mod list with verbose logging on. `dll`: the log shows a path inside the folder to a DLL that exactly one loaded mod has. It is the weaker of the two: when the folder's own DLL failed to load, that mod can be another one with a copy of it. |
+| `logs` | integer | How many of the part's logs show it. |
+| `first_seen`, `last_seen` | date | The first and last upload day among them, in UTC. |
+| `week` | text | The ISO week of the uploads. |
+
+The pairs hold for the time the log was written, so a mod that has changed its name or its packageId since is still tied to its item. Neither side is unique: re-uploads and continuations often keep the original's packageId, and an author can change an item's packageId. A mod is missing when no log shows its folder, which says nothing about whether it is on the Workshop.
+
+Add the parts up before counting or joining:
+
+```sql
+SELECT package_id, workshop_id, sum(logs) AS logs, min(first_seen) AS first_seen, max(last_seen) AS last_seen
+FROM mod_workshop_ids
+GROUP BY package_id, workshop_id
+ORDER BY logs DESC
+LIMIT 20;
+```
+
+## mod_assemblies
+
+The DLLs each mod loads, from the "Loaded mods" block every log opens with. One row per packageId, DLL and part.
+
+| Column | Type | Meaning |
+|---|---|---|
+| `package_id` | text | The mod's packageId, in lower case. |
+| `assembly` | text | The DLL's name without `.dll`, such as `0Harmony`. |
+| `logs` | integer | How many of the part's logs list it under this mod. |
+| `first_seen`, `last_seen` | date | The first and last upload day among them, in UTC. |
+| `week` | text | The ISO week of the uploads. |
+
+Many mods carry a copy of the same library, so a DLL can have several mods. Which mods ship a DLL named in a stack trace:
+
+```sql
+SELECT package_id, sum(logs) AS logs
+FROM mod_assemblies
+WHERE lower(assembly) = lower('SmashTools')
+GROUP BY package_id
+ORDER BY logs DESC;
+```

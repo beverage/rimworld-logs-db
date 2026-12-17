@@ -210,6 +210,7 @@ class FolderBucket:
 
     def __init__(self, root: Path) -> None:
         self.root = root
+        self.metadata: dict[str, dict[str, str]] = {}
 
     def head_bucket(self, Bucket: str) -> dict:
         return {}
@@ -217,14 +218,23 @@ class FolderBucket:
     def download_file(self, bucket_name: str, key: str, path: str) -> None:
         shutil.copyfile(self.root / key, path)
 
-    def upload_file(self, path: str, bucket_name: str, key: str) -> None:
+    def upload_file(self, path: str, bucket_name: str, key: str, ExtraArgs: dict | None = None) -> None:
         (self.root / key).parent.mkdir(parents=True, exist_ok=True)
         shutil.copyfile(path, self.root / key)
+        self.metadata[key] = (ExtraArgs or {}).get("Metadata", {})
 
     def head_object(self, Bucket: str, Key: str) -> dict:
         if not (self.root / Key).is_file():
             raise ClientError({"Error": {"Code": "404", "Message": "Not Found"}}, "HeadObject")
-        return {"ContentLength": (self.root / Key).stat().st_size}
+        content = (self.root / Key).read_bytes()
+        return {
+            "ContentLength": len(content),
+            "ETag": f'"{hashlib.md5(content).hexdigest()}"',
+            "Metadata": self.metadata.get(Key, {}),
+        }
+
+    def delete_object(self, Bucket: str, Key: str) -> None:
+        (self.root / Key).unlink(missing_ok=True)
 
     def get_paginator(self, operation: str) -> FolderBucket:
         assert operation == "list_objects_v2"

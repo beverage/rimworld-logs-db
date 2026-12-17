@@ -16,6 +16,11 @@ One module per step of the pipeline, in the order the data moves:
     removal    remove  take one log out on request
     pipeline   run     the steps above, week by week; and status
 
+Two more read what is already in the bucket:
+
+    identify   identify  tie each mod to its Workshop ids and DLLs
+    repos      repos     match the mods to their GitHub repositories
+
 Each module opens with why its step works the way it does. cli.py holds the
 command line, index_db.py the local SQLite index that ties the steps together.
 

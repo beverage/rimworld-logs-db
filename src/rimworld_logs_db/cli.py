@@ -12,7 +12,7 @@ import os
 import sqlite3
 from pathlib import Path
 
-from . import bucket, download, listing, packing, pipeline, removal, repos, supabase
+from . import bucket, download, identify, listing, packing, pipeline, removal, repos, supabase
 from .common import ConfigError, OutOfDate, UploadError, say
 from .settings import DATA_VARIABLE, DEFAULT_DATA, RELEASE_1_6
 
@@ -136,6 +136,17 @@ def build_parser() -> argparse.ArgumentParser:
             a.data, a.modlists, a.top, a.min_logs, a.search, a.max_age, a.rps, a.push, code_search=a.code_search
         )
     )
+
+    tie = commands.add_parser("identify", help="read each mod's Workshop id and DLLs off the logs in the bucket")
+    tie.add_argument(
+        "--yield-to",
+        action="append",
+        default=[],
+        metavar="UNIT",
+        help="wait while this systemd user unit runs; may be given more than once",
+    )
+    tie.add_argument("--limit", type=int, default=0, help="stop after reading this many parts")
+    tie.set_defaults(run=lambda a: identify.identify(a.yield_to, a.limit))
 
     status = commands.add_parser("status", help="counts by state and disk use")
     status.set_defaults(run=lambda a: pipeline.status(a.data))

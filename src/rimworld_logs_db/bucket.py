@@ -104,13 +104,14 @@ def ensure_current(con: sqlite3.Connection, client, bucket: str) -> None:
         )
 
 
-def upload_checked(client, bucket: str, path: Path, key: str) -> int:
+def upload_checked(client, bucket: str, path: Path, key: str, metadata: dict[str, str] | None = None) -> int:
     """Upload one file, replacing any object under its key, and confirm the bucket stored all of it.
 
-    Returns its size.
+    `metadata` is kept with the object. Returns the file's size.
     """
     size = path.stat().st_size
-    client.upload_file(str(path), bucket, key)
+    extra = {"ExtraArgs": {"Metadata": metadata}} if metadata else {}
+    client.upload_file(str(path), bucket, key, **extra)
     stored = client.head_object(Bucket=bucket, Key=key)["ContentLength"]
     if stored != size:
         raise UploadError(f"{key}: the bucket holds {stored} bytes, the file has {size}")

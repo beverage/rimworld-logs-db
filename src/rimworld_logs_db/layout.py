@@ -17,6 +17,9 @@ In the bucket:
     patches/<Table>/week=<week>/part-NNN.parquet
     state/index.sqlite                            a backup of the local index
     repos/mod_repos.parquet                       the mod_repos table, replaced by `repos --push`
+    identify/workshop_ids/week=<week>/part-NNN.parquet
+    identify/assemblies/week=<week>/part-NNN.parquet
+                                                  what `identify` read off the part's logs
 
 A "shard" names one part: `week=2026-W46/part-000.parquet`. It is the same
 string in every path above.
@@ -30,6 +33,7 @@ LOGS = "logs"
 MODLISTS = "modlists"
 PATCH_TABLES = ("HugslibLogs", "ActivePatches", "HarmonyPatches", "HarmonyPatchNamespaces")
 PART_TABLES = (LOGS, MODLISTS, *PATCH_TABLES)
+IDENTIFY_TABLES = ("workshop_ids", "assemblies")
 STATE_KEY = "state/index.sqlite"
 REPOS = "repos"
 MOD_REPOS_KEY = "repos/mod_repos.parquet"
@@ -51,6 +55,8 @@ def part_paths(data: Path, shard: str) -> dict[str, Path]:
 
 def bucket_key(table: str, shard: str) -> str:
     """The bucket key of one table's file in a part."""
+    if table in IDENTIFY_TABLES:
+        return f"identify/{table}/{shard}"
     return f"{table}/{shard}" if table in (LOGS, MODLISTS) else f"patches/{table}/{shard}"
 
 

@@ -42,3 +42,15 @@ FROM read_parquet('s3://hugslib-logs/patches/HarmonyPatchNamespaces/*/*.parquet'
 CREATE OR REPLACE VIEW mod_repos AS
 SELECT *
 FROM read_parquet('s3://hugslib-logs/repos/mod_repos.parquet');
+
+-- One row per mod, Steam Workshop item, kind of evidence and part of the
+-- archive: the items whose folder a log ties to the mod's packageId.
+-- See docs/tables.md for how to add the parts up.
+CREATE OR REPLACE VIEW mod_workshop_ids AS
+SELECT *
+FROM read_parquet('s3://hugslib-logs/identify/workshop_ids/*/*.parquet', hive_partitioning = true);
+
+-- One row per mod, DLL it loads and part of the archive.
+CREATE OR REPLACE VIEW mod_assemblies AS
+SELECT *
+FROM read_parquet('s3://hugslib-logs/identify/assemblies/*/*.parquet', hive_partitioning = true);

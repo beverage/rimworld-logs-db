@@ -29,7 +29,7 @@ import pyarrow.parquet as pq
 from . import bucket, supabase
 from .common import now_iso, say
 from .index_db import open_db
-from .layout import LOGS, MODLISTS, bucket_key, part_paths, staged_path
+from .layout import IDENTIFY_TABLES, LOGS, MODLISTS, bucket_key, part_paths, staged_path
 from .packing import ACTIVE_PATCHES_ENCODING
 from .settings import load_env
 
@@ -148,6 +148,11 @@ class Removal:
                 os.replace(rewritten, source)
             if in_bucket:
                 source.unlink()
+        if in_bucket and not self.dry_run:
+            # Their counts include the log. The next `identify` run writes them again from the rewritten part.
+            for table in IDENTIFY_TABLES:
+                self.client.delete_object(Bucket=self.settings()["R2_BUCKET"], Key=bucket_key(table, shard))
+            say("  deleted the part's identify files; run `identify` to write them again without the log")
         with contextlib.suppress(OSError):
             work.rmdir()
 

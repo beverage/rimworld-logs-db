@@ -37,7 +37,7 @@ duckdb rimworld-logs.duckdb
 .read sql/views.sql
 ```
 
-The views are saved in `rimworld-logs.duckdb`. Next time, `duckdb rimworld-logs.duckdb` is the whole setup. A database file set up before 4 December 2026 has no `modlists` view: run `.read sql/views.sql` in it once more.
+The views are saved in `rimworld-logs.duckdb`. Next time, `duckdb rimworld-logs.duckdb` is the whole setup. A database file set up before 18 December 2026 lacks some of the views: run `.read sql/views.sql` in it once more.
 
 **3. Check it works.**
 
@@ -59,6 +59,8 @@ That query also tells you what the archive currently covers. It grows as older w
 | `HarmonyPatches` | distinct patch | the patched method, the patch method, its kind and priority |
 | `HarmonyPatchNamespaces` | namespace | grouping patch methods by the code that owns them |
 | `mod_repos` | mod and repository | finding a mod's source on GitHub, from its packageId |
+| `mod_workshop_ids` | mod, Workshop item and week file | finding a mod's Steam Workshop page from its packageId, or the other way round |
+| `mod_assemblies` | mod, DLL and week file | finding which mod a DLL belongs to |
 
 Every column is described in [docs/tables.md](docs/tables.md), along with what the source logs leave out. `mod_repos` has a page of its own, [docs/repos.md](docs/repos.md).
 
