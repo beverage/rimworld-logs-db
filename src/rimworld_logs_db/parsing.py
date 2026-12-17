@@ -19,9 +19,13 @@ from __future__ import annotations
 import hashlib
 import re
 
-# "Name(packageId)[mv:1.2]: assemblies". The name may hold parentheses of its
-# own, so the packageId is the last parenthesised token before the colon.
-MOD_LINE = re.compile(r"^(?P<name>.*)\((?P<package>[^()\s]+)\)(?:\[[^\]]*\])?: ")
+# "Name(packageId)[v:1.2][mv:1.2]: assemblies". The name may hold parentheses of its
+# own, so the packageId is the last parenthesised token before the colon. Any number
+# of version marks follows it, and a mark may hold brackets: "[mv:[1.2.3]1.2.3]".
+# They are matched as one run from the first "[" to a "]: ": a group repeated once
+# per mark takes exponential time on a line of many marks that ends without a colon.
+# The bound keeps a long line of "(a)[b](a)[b]" cheap too; real runs are under 100 characters.
+MOD_LINE = re.compile(r"^(?P<name>.*)\((?P<package>[^()\s]+)\)(?:\[[^\n]{0,500}?\])?: ")
 BLOCK_END = re.compile(r"\r?\n[ \t]*\r?\n")
 GAME_VERSION = re.compile(r"RimWorld (\d+\.\d+\.\d+) rev(\d+)")
 DLC_PREFIX = "ludeon.rimworld."

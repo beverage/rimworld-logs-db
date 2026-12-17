@@ -1,5 +1,9 @@
 """Reading the mod list, game version and Harmony patches off a log."""
 
+import time
+
+import pytest
+
 from rimworld_logs_db import parsing
 
 LOG = (
@@ -51,6 +55,21 @@ def test_each_mod_keeps_the_name_printed_before_its_package_id():
     assert names == ["Harmony", "Core", "Odyssey", "Royalty", "Yayo's Animation (Continued)", "Odd (v2): Name"]
     assert packages == parsing.parse_log(LOG)["mods"]
     assert parsing.parse_log(LOG)["mod_names"] == names
+
+
+@pytest.mark.parametrize(
+    "marks", ["", "[mv:1.0]", "[v:3.0.4.0][mv:3.0.4.0]", "[v:1.0][ov:1.0][mv:1.0]", "[mv:[1.2.3]1.2.3]"]
+)
+def test_a_mod_is_read_whatever_version_marks_follow_it(marks):
+    text = f"Loaded mods:\nSome [1.6] Mod (Fork)(some.mod){marks}: Dll(1.0), Other(av:1.0,fv:2.0)\n\n"
+    assert parsing.loaded_mods(text) == (["some.mod"], ["Some [1.6] Mod (Fork)"])
+
+
+@pytest.mark.parametrize("tail", ["[x]" * 5000, "[" * 5000 + "]" * 5000, "[]]" * 5000, "(a)[b]" * 50_000])
+def test_a_malformed_mod_line_is_given_up_on_quickly(tail):
+    began = time.monotonic()
+    assert parsing.loaded_mods(f"Loaded mods:\nMod(a.b){tail}\n\n") == ([], [])
+    assert time.monotonic() - began < 2
 
 
 def test_a_log_without_a_mod_block_has_no_mods_and_no_names():
