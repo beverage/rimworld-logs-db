@@ -12,7 +12,7 @@ import os
 import sqlite3
 from pathlib import Path
 
-from . import bucket, download, identify, listing, packing, pipeline, removal, reparse, repos, supabase
+from . import bucket, download, identify, listing, packing, pipeline, removal, reparse, repos, supabase, workshop
 from .common import ConfigError, OutOfDate, UploadError, say
 from .settings import DATA_VARIABLE, DEFAULT_DATA, RELEASE_1_6
 
@@ -159,6 +159,23 @@ def build_parser() -> argparse.ArgumentParser:
     again.add_argument("--limit", type=int, default=0, help="stop after this many parts")
     again.add_argument("--level", type=int, default=9, help="zstd level for the rewritten files")
     again.set_defaults(run=lambda a: reparse.reparse(a.data, a.yield_to, a.limit, a.level))
+
+    items = commands.add_parser(
+        "workshop", help="load the logs' Workshop id pairs into Supabase, with Steam's record of each item"
+    )
+    items.add_argument(
+        "--yield-to",
+        action="append",
+        default=[],
+        metavar="UNIT",
+        help="wait while this systemd user unit runs; may be given more than once",
+    )
+    items.add_argument("--refresh-after", type=int, default=30, help="days before Steam is asked about an item again")
+    items.add_argument(
+        "--limit", type=int, default=0, help="ask Steam about at most this many items, the most in need first"
+    )
+    items.add_argument("--dry-run", action="store_true", help="read and count, and write nothing")
+    items.set_defaults(run=lambda a: workshop.load(a.yield_to, a.refresh_after, a.limit, a.dry_run))
 
     status = commands.add_parser("status", help="counts by state and disk use")
     status.set_defaults(run=lambda a: pipeline.status(a.data))

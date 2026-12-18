@@ -47,9 +47,10 @@ The package has one module per step of the pipeline:
 | `repos.py` | `repos`: matches the archive's mods to their GitHub repositories, as the `mod_repos` table |
 | `identify.py` | `identify`: reads each mod's Workshop ids and DLLs off the logs in the bucket |
 | `reparse.py` | `reparse`: reads packed logs' mod lists again after a fix to the parser |
+| `workshop.py` | `workshop`: loads the logs' Workshop ids into Supabase's `mods` schema, with Steam's record of each item |
 | `backfill.py` | gives each part uploaded before modlists files existed its modlists file, run once by `scripts/backfill_modlists.py` |
 
-Five smaller modules support those: `index_db.py` (the local SQLite index), `layout.py` (where files live on disk and in the bucket), `settings.py` (names, defaults and the env file), `common.py` (messages, timestamps and errors) and `cli.py` (the command line).
+Six smaller modules support those: `links.py` (a copy of rim-sentinel's rules for the links in a description), `index_db.py` (the local SQLite index), `layout.py` (where files live on disk and in the bucket), `settings.py` (names, defaults and the env file), `common.py` (messages, timestamps and errors) and `cli.py` (the command line).
 
 Each module opens with a note on why its step works the way it does, so that is the place to start reading. `parsing.py` imports nothing outside the standard library and is the part most likely to be useful on its own.
 
@@ -84,6 +85,7 @@ A bucket created in R2's EU jurisdiction is served only from the `.eu.` host. Th
 | `uv run rimworld-logs-db repos --code-search all --push` | Rebuilds the `mod_repos` table and uploads it. Code search makes a full run take more than a day. See [repos.md](repos.md). |
 | `uv run rimworld-logs-db identify` | Reads each mod's Workshop ids and DLLs off the parts not yet read. See below. |
 | `uv run rimworld-logs-db reparse` | Reads the mod lists of parts made by an older parser again. See below. |
+| `uv run rimworld-logs-db workshop` | Loads the Workshop id pairs into Supabase and asks Steam about their items. See below. |
 
 `run` chains four steps that also exist as commands of their own, for redoing one by hand: `fetch`, `pack`, `push` and `sync`. Every command resumes where an earlier one stopped. The week still in progress is skipped, because uploads are still arriving for it.
 
@@ -191,6 +193,24 @@ It never opens `index.sqlite` and changes no other file, so it can run beside th
 uv run rimworld-logs-db identify --yield-to rimworld-logs-db-daily.service
 ```
 
+## Loading the Workshop ids into Supabase
+
+`workshop` sums the bucket's `identify/workshop_ids` files into one row per packageId, Workshop id and kind of evidence, and loads them into `mods.log_workshop_ids`, in the `mods` schema rim-sentinel made in the same Supabase project. Each load replaces the table: rows go up stamped with the load's time, then rows with an older stamp, pairs no log shows any more, are deleted. A load that reads no pairs at all stops before anything is sent.
+
+It then asks Steam's keyless GetPublishedFileDetails about each Workshop id, 100 a call and a second apart, and writes what Steam publishes about the item (title, creator, dates, the version it serves, size, the banned mark, and the links in its description) to `mods.log_items`. The description itself is not kept, and neither is any subscriber count. An item asked about within `--refresh-after` days (30) is skipped, so a run that stops is started again and goes on where it left off. The rest go in order of need: ids never asked about first, then the longest unchecked, so `--limit` spreads the refresh over days and a mod new to the logs is asked about the day it appears. Rows are refreshed, never removed for age. Steam answers 9 for a deleted, private or friends-only item; that writes the result alone, and a row that had a title keeps it.
+
+The two tables, and the views `mods.known_packages` and `mods.known_items` that merge them with rim-sentinel's, are made by `sql/mods-from-logs.sql`, applied in the SQL editor. They stay apart from rim-sentinel's `mods.items` on purpose: rim-sentinel reads that table back, queues a scan of any item whose stored version differs from Steam's, and skips an id already there when it looks for items it missed, so a row written from here would start or stop its scans. Nothing here writes a table of rim-sentinel's.
+
+Run `identify` first, so the pairs include the newest parts. It needs no index, so it can run anywhere the env file is; on rimpi, let it give way to the other jobs:
+
+```
+uv run rimworld-logs-db workshop --yield-to rim-sentinel.service --yield-to rimworld-logs-db-daily.service
+```
+
+`--dry-run` reads the pairs and Supabase's `checked_at` column and says how many items are due, writing nothing.
+
+On rimpi both steps run at the end of the daily job, after `sync`: `identify` reads the day's new part, and `workshop --limit 1500` reloads the pairs and asks Steam about at most 1,500 items, about 15 calls. At 30 days a full refresh of about 30,000 items needs about 1,000 a day, so the cap leaves room for new mods and for catching up. `scripts/rimpi-daily.sh` is the job as installed there.
+
 ## Reading the mod lists again after a parser fix
 
 A log's mod list is read when its week is packed, and kept in the part's `logs` and `modlists` files, the index's `facts` and the Supabase `logs` table. When a change to `parsing.py` makes `parse_log` read lists differently, raise `PARSER` there. `reparse` then reads every part packed by an older parser again and corrects all four.
@@ -279,6 +299,8 @@ No test touches GitHub, R2 or Supabase. A local HTTP server stands in for GitHub
 | `test_identify.py` | reading Workshop ids and DLLs off logs, and which parts are read again |
 | `test_reparse.py` | correcting a part's mod lists in all four places, the checks before an upload, and a run that stops halfway |
 | `test_supabase.py` | upserting log rows, and merging the removed list both ways |
+| `test_workshop.py` | summing the Workshop id pairs, replacing them in Supabase, and turning Steam's records into item rows |
+| `test_links.py` | rim-sentinel's link rules, copied with them |
 | `test_removal.py` | removing a log on disk, in the bucket and before it was ever listed |
 | `test_pipeline.py` | which week a run takes next, and its date bound |
 | `test_bucket.py` | pushing a part, resuming a push, and refusing an index that is behind the bucket or a part with a file missing |

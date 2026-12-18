@@ -10,10 +10,11 @@ still refuse those logs, so the list is merged both ways before anything is
 listed: removals made elsewhere are learned, and removals made here are sent.
 
 Both tables are reached through Supabase's REST interface with the project's
-secret key, which has to travel on the `apikey` header. Every request names the
-`public` schema on its Accept-Profile and Content-Profile headers: a request
-without them is answered from the first of the project's exposed schemas, and
-that is not `public` once other schemas are exposed beside it.
+secret key, which has to travel on the `apikey` header. Every request names its
+schema on the Accept-Profile and Content-Profile headers, `public` unless the
+caller says otherwise: a request without them is answered from the first of the
+project's exposed schemas, and that is not `public` once other schemas are
+exposed beside it.
 """
 
 from __future__ import annotations
@@ -33,6 +34,8 @@ UPSERT = "resolution=merge-duplicates,return=minimal"
 BATCH = 500
 PAGE = 1000
 SCHEMA = "public"
+# The file that makes each schema's tables this project writes.
+SCHEMA_FILES = {"public": "sql/supabase-schema.sql", "mods": "sql/mods-from-logs.sql"}
 
 
 def postgrest_message(detail: str) -> str:
@@ -44,14 +47,16 @@ def postgrest_message(detail: str) -> str:
     return parsed.get("message", detail) if isinstance(parsed, dict) else detail
 
 
-def request(env: dict[str, str], method: str, path: str, body=None, prefer: str | None = None) -> bytes:
-    """One REST call. Returns the response body."""
+def request(
+    env: dict[str, str], method: str, path: str, body=None, prefer: str | None = None, schema: str = SCHEMA
+) -> bytes:
+    """One REST call in one schema. Returns the response body."""
     require(env, SUPABASE_KEYS)
     headers = {
         "apikey": env["SUPABASE_SECRET_KEY"],
         "User-Agent": USER_AGENT,
-        "Accept-Profile": SCHEMA,
-        "Content-Profile": SCHEMA,
+        "Accept-Profile": schema,
+        "Content-Profile": schema,
     }
     payload = None
     if body is not None:
@@ -68,7 +73,7 @@ def request(env: dict[str, str], method: str, path: str, body=None, prefer: str 
         if exc.code == 404 and "PGRST205" in detail:
             raise ConfigError(
                 f"a Supabase table is missing ({postgrest_message(detail)}):"
-                " apply sql/supabase-schema.sql in the project's SQL editor"
+                f" apply {SCHEMA_FILES.get(schema, 'its schema file')} in the project's SQL editor"
             ) from exc
         raise UploadError(f"Supabase answered HTTP {exc.code}: {detail}") from exc
 
