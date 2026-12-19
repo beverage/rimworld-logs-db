@@ -9,7 +9,8 @@ Two tables, made by sql/mods-from-logs.sql:
   GetPublishedFileDetails, 100 items a call. An item checked within `--refresh-after` days is not
   asked again; the rest are asked about in order of need, ids never asked about first, then the
   longest unchecked, so `--limit` spreads the refresh over days and a new mod waits for none of
-  it. The description is read for its links and not kept.
+  it. The description is read for its links and not kept; the tags are kept whole, since authors
+  tag the game versions a mod supports there.
 
 Rows are refreshed, never removed for age: a log_items row stays when Steam stops serving its
 item, and a pair leaves log_workshop_ids only when no log in the archive shows it any more.
@@ -121,6 +122,16 @@ def when(epoch) -> str | None:
     return dt.datetime.fromtimestamp(int(epoch), dt.UTC).isoformat().replace("+00:00", "Z")
 
 
+def tags(detail: dict) -> list[str]:
+    """The item's Workshop tags in Steam's order ("Mod", "1.7", "Translation"), each once."""
+    out: list[str] = []
+    for entry in detail.get("tags") or []:
+        tag = entry.get("tag") if isinstance(entry, dict) else None
+        if tag and tag not in out:
+            out.append(tag)
+    return out
+
+
 def item_row(detail: dict, stamp: str) -> dict | None:
     """A log_items row from one of Steam's records: every column for a public item, the result alone
     for one Steam keeps from view, None for any other answer (which says nothing about the item)."""
@@ -147,6 +158,7 @@ def item_row(detail: dict, stamp: str) -> dict | None:
         "banned": bool(detail.get("banned")),
         "source_links": found["source"],
         "channel_links": found["channel"],
+        "tags": tags(detail),
         "checked_at": stamp,
     }
 

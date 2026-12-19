@@ -55,6 +55,11 @@ create table if not exists mods.log_items (
   checked_at    timestamptz not null
 );
 
+-- tags: the item's Workshop tags as Steam lists them ('Mod', 'Translation', '1.7'). Authors tag the
+-- game versions a mod supports there, so they stand in for About.xml's supportedVersions on items
+-- rim-sentinel has not read. Rows written before this column fill in as each item is asked again.
+alter table mods.log_items add column if not exists tags text[] not null default '{}';
+
 create index if not exists log_items_creator on mods.log_items (creator);
 
 -- As the rest of the schema: row-level security with no policy, so the API keys read nothing and
@@ -103,7 +108,10 @@ full join logged l on l.package_id = d.package_id and l.workshop_id = d.workshop
 -- (mods.log_items, refreshed about monthly). checked_at is when that source last read Steam.
 -- on_steam: Steam served the item when last asked. logs and last_seen: logs whose mod list puts a
 -- mod in the item's folder, and the newest upload day among them; 0 and null for an item no log
--- shows. Items another game's (a log's path can name one) are left out.
+-- shows. tags: the item's Workshop tags, from log_items whichever the source, empty until the logs
+-- have asked Steam about it. game_versions: the versions the mod says it supports, from the
+-- About.xml rim-sentinel read of the version Steam serves when there is one, else the version tags.
+-- Items another game's (a log's path can name one) are left out.
 create or replace view mods.known_items with (security_invoker = on) as
 with reach as (
   select workshop_id,
@@ -114,23 +122,27 @@ with reach as (
 ), steam as (
   select i.workshop_id, 'rim-sentinel'::text as source, i.title, i.creator, i.created_at, i.updated_at,
          i.latest_hcontent as hcontent, v.file_size, i.unavailable_since is null as on_steam, i.banned,
-         i.source_links, i.channel_links, i.checked_at
+         i.source_links, i.channel_links, i.checked_at, v.supported_versions as about_versions
   from mods.items i
   left join mods.versions v on v.workshop_id = i.workshop_id and v.hcontent = i.latest_hcontent
   union all
   select l.workshop_id, 'logs'::text, l.title, l.creator, l.created_at, l.updated_at,
          l.hcontent, l.file_size, l.result = 1, coalesce(l.banned, false),
-         l.source_links, l.channel_links, l.checked_at
+         l.source_links, l.channel_links, l.checked_at, null::text[]
   from mods.log_items l
   where not exists (select 1 from mods.items i where i.workshop_id = l.workshop_id)
     and (l.app_id = 294100 or l.app_id is null)
 )
 select s.workshop_id, s.source, s.title, s.creator, c.name as creator_name, s.created_at, s.updated_at,
        s.hcontent, s.file_size, s.on_steam, s.banned, s.source_links, s.channel_links, s.checked_at,
-       coalesce(r.logs, 0) as logs, r.last_seen
+       coalesce(r.logs, 0) as logs, r.last_seen,
+       coalesce(t.tags, '{}') as tags,
+       coalesce(nullif(s.about_versions, '{}'),
+                array(select tag from unnest(t.tags) as tag where tag ~ '^[0-9]+\.[0-9]+$')) as game_versions
 from steam s
 left join mods.creators c on c.steamid = s.creator
-left join reach r on r.workshop_id = s.workshop_id;
+left join reach r on r.workshop_id = s.workshop_id
+left join mods.log_items t on t.workshop_id = s.workshop_id;
 
 grant select on mods.known_packages, mods.known_items to service_role;
 

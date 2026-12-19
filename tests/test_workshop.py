@@ -138,6 +138,7 @@ def detail(workshop_id, **fields):
         "time_updated": 1760000000,
         "banned": 0,
         "subscriptions": 999,
+        "tags": [{"tag": "Mod"}, {"tag": "1.7"}, {"tag": "1.6"}],
     }
     base.update(fields)
     return base
@@ -158,8 +159,18 @@ def test_a_public_item_keeps_its_facts_and_links_but_not_its_description_or_subs
         "banned": False,
         "source_links": ["https://github.com/owner/mod"],
         "channel_links": ["https://discord.gg/abc"],
+        "tags": ["Mod", "1.7", "1.6"],
         "checked_at": STAMP,
     }
+
+
+def test_tags_keep_steams_order_once_each_and_skip_what_is_not_a_tag():
+    tags = [{"tag": "Mod"}, {"tag": "1.7"}, {"tag": "Mod"}, {"tag": ""}, {}, "1.6", {"tag": "1.5"}]
+    assert workshop.item_row(detail(42, tags=tags), STAMP)["tags"] == ["Mod", "1.7", "1.5"]
+    assert workshop.item_row(detail(42, tags=None), STAMP)["tags"] == []
+    no_tags = detail(42)
+    del no_tags["tags"]
+    assert workshop.item_row(no_tags, STAMP)["tags"] == []
 
 
 def test_a_hidden_item_writes_its_result_alone_and_a_failure_writes_nothing():
