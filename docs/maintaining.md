@@ -211,7 +211,7 @@ uv run rimworld-logs-db workshop --yield-to rim-sentinel.service --yield-to rimw
 
 On rimpi both steps run at the end of the daily job, after `sync`: `identify` reads the day's new part, and `workshop --limit 1500` reloads the pairs and asks Steam about at most 1,500 items, about 15 calls. At 30 days a full refresh of about 30,000 items needs about 1,000 a day, so the cap leaves room for new mods and for catching up. `scripts/rimpi-daily.sh` is the job as installed there.
 
-A column added to `log_items` fills in as each item is asked again. To fill it at once, run `workshop --refresh-after 0` (with the same `--yield-to`), which asks about every item, about 300 calls; tags were added this way. The tags carry the game versions authors mark (`1.6`, `1.7`), and `mods.known_items.game_versions` uses them for items whose About.xml rim-sentinel has not read.
+A column added to `log_items` fills in as each item is asked again. To fill it at once, run `workshop --refresh-after 0` (with the same `--yield-to`), which asks about every item, about 300 calls; tags were added this way. The tags carry the game versions authors mark (`1.6`, `1.7`), and `mods.known_items.game_versions` uses them for items whose About.xml rim-sentinel has not read. `mods.known_items.translation` likewise takes rim-sentinel's verdict from the item's files when it has one, else the Translation tag.
 
 ## Reading the mod lists again after a parser fix
 

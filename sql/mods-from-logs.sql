@@ -111,6 +111,9 @@ full join logged l on l.package_id = d.package_id and l.workshop_id = d.workshop
 -- shows. tags: the item's Workshop tags, from log_items whichever the source, empty until the logs
 -- have asked Steam about it. game_versions: the versions the mod says it supports, from the
 -- About.xml rim-sentinel read of the version Steam serves when there is one, else the version tags.
+-- translation: the item holds only translations. rim-sentinel's verdict from that version's files
+-- when it has one (it catches a translation tagged Mod), else whether Steam's tags include
+-- Translation; null when neither has said.
 -- Items another game's (a log's path can name one) are left out.
 create or replace view mods.known_items with (security_invoker = on) as
 with reach as (
@@ -122,13 +125,14 @@ with reach as (
 ), steam as (
   select i.workshop_id, 'rim-sentinel'::text as source, i.title, i.creator, i.created_at, i.updated_at,
          i.latest_hcontent as hcontent, v.file_size, i.unavailable_since is null as on_steam, i.banned,
-         i.source_links, i.channel_links, i.checked_at, v.supported_versions as about_versions
+         i.source_links, i.channel_links, i.checked_at, v.supported_versions as about_versions,
+         v.translation as files_translation
   from mods.items i
   left join mods.versions v on v.workshop_id = i.workshop_id and v.hcontent = i.latest_hcontent
   union all
   select l.workshop_id, 'logs'::text, l.title, l.creator, l.created_at, l.updated_at,
          l.hcontent, l.file_size, l.result = 1, coalesce(l.banned, false),
-         l.source_links, l.channel_links, l.checked_at, null::text[]
+         l.source_links, l.channel_links, l.checked_at, null::text[], null::boolean
   from mods.log_items l
   where not exists (select 1 from mods.items i where i.workshop_id = l.workshop_id)
     and (l.app_id = 294100 or l.app_id is null)
@@ -138,7 +142,9 @@ select s.workshop_id, s.source, s.title, s.creator, c.name as creator_name, s.cr
        coalesce(r.logs, 0) as logs, r.last_seen,
        coalesce(t.tags, '{}') as tags,
        coalesce(nullif(s.about_versions, '{}'),
-                array(select tag from unnest(t.tags) as tag where tag ~ '^[0-9]+\.[0-9]+$')) as game_versions
+                array(select tag from unnest(t.tags) as tag where tag ~ '^[0-9]+\.[0-9]+$')) as game_versions,
+       coalesce(s.files_translation,
+                case when cardinality(t.tags) > 0 then 'Translation' = any(t.tags) end) as translation
 from steam s
 left join mods.creators c on c.steamid = s.creator
 left join reach r on r.workshop_id = s.workshop_id
