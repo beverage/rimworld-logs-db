@@ -10,7 +10,8 @@ Two tables, made by sql/mods-from-logs.sql:
   asked again; the rest are asked about in order of need, ids never asked about first, then the
   longest unchecked, so `--limit` spreads the refresh over days and a new mod waits for none of
   it. The description is read for its links and not kept; the tags are kept whole, since authors
-  tag the game versions a mod supports there.
+  tag the game versions a mod supports there. The record names the item's creator only by Steam
+  id; creators.py then adds the account's name, which needs a Steam key.
 
 Rows are refreshed, never removed for age: a log_items row stays when Steam stops serving its
 item, and a pair leaves log_workshop_ids only when no log in the archive shows it any more.
@@ -29,9 +30,9 @@ from collections.abc import Callable
 import pyarrow as pa
 import pyarrow.dataset as ds
 
-from . import bucket, identify, links, repos, supabase
+from . import bucket, creators, identify, links, repos, supabase
 from .common import ConfigError, GiveUp, now_iso, say
-from .settings import load_env
+from .settings import load_env, steam_key
 
 SCHEMA = "mods"
 PAIRS = "log_workshop_ids"
@@ -197,7 +198,8 @@ def fill_items(
 
 
 def load(yield_to: list[str], refresh_after_days: int, limit: int = 0, dry_run: bool = False) -> int:
-    """Load the pairs, then ask Steam about the items due. With dry_run, read and count only."""
+    """Load the pairs, ask Steam about the items due, then name the creators due. With dry_run, read
+    and count only."""
     wait = identify.yielding(yield_to)
     env = load_env()
     pa.set_cpu_count(1)
@@ -222,7 +224,9 @@ def load(yield_to: list[str], refresh_after_days: int, limit: int = 0, dry_run: 
         todo = todo[:limit]
     if dry_run:
         print(f"RESULT workshop dry-run pairs={len(rows)} items={len(workshop_ids)} due={len(todo)}")
-        return 0
+        if not last:
+            return 0
+        return creators.load(send, steam_key(env), wait, dry_run=True)
     wait()
     deleted = push_pairs(send, rows, stamp)
     say(f"  pairs sent; {deleted} no log shows any more deleted")
@@ -238,4 +242,4 @@ def load(yield_to: list[str], refresh_after_days: int, limit: int = 0, dry_run: 
         f"RESULT workshop {outcome} pairs={len(rows)} deleted={deleted} items={len(workshop_ids)} due={len(todo)} "
         + " ".join(f"{key}={value}" for key, value in counts.items())
     )
-    return code
+    return code or creators.load(send, steam_key(env), wait)

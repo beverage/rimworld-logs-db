@@ -65,7 +65,10 @@ R2_ACCESS_KEY_ID=
 R2_SECRET_ACCESS_KEY=
 SUPABASE_URL=https://<project ref>.supabase.co
 SUPABASE_SECRET_KEY=
+STEAM_ENV=
 ```
+
+`STEAM_ENV` is optional: the path of an env file that holds `STEAM_API_KEY`, a Steam Web API key. On rimpi it names rim-sentinel's (`~/.config/rim-sentinel/env`), so there is one copy of the key. `STEAM_API_KEY` can be set here instead. Only the creator names in `workshop` use it; without one that step is skipped.
 
 A bucket created in R2's EU jurisdiction is served only from the `.eu.` host. Through the default host, `https://<account id>.r2.cloudflarestorage.com`, every call to it returns "access denied".
 
@@ -198,6 +201,8 @@ uv run rimworld-logs-db identify --yield-to rimworld-logs-db-daily.service
 `workshop` sums the bucket's `identify/workshop_ids` files into one row per packageId, Workshop id and kind of evidence, and loads them into `mods.log_workshop_ids`, in the `mods` schema rim-sentinel made in the same Supabase project. Each load replaces the table: rows go up stamped with the load's time, then rows with an older stamp, pairs no log shows any more, are deleted. A load that reads no pairs at all stops before anything is sent.
 
 It then asks Steam's keyless GetPublishedFileDetails about each Workshop id, 100 a call and a second apart, and writes what Steam publishes about the item (title, creator, dates, the version it serves, size, the banned mark, its Workshop tags, and the links in its description) to `mods.log_items`. The description itself is not kept, and neither is any subscriber count. An item asked about within `--refresh-after` days (30) is skipped, so a run that stops is started again and goes on where it left off. The rest go in order of need: ids never asked about first, then the longest unchecked, so `--limit` spreads the refresh over days and a mod new to the logs is asked about the day it appears. Rows are refreshed, never removed for age. Steam answers 9 for a deleted, private or friends-only item; that writes the result alone, and a row that had a title keeps it.
+
+Last, it names the items' creators. Steam's record of an item gives only the creator's Steam id, so `creators.py` asks ISteamUser/GetPlayerSummaries for the accounts' names, 100 a call and a second apart, and writes each name to every item of that account (`creator_name`, with `name_checked_at`). That call needs a Steam key (`STEAM_ENV`, above). An account is due when one of its items has no check yet or its last check is over seven days old. An account Steam no longer returns keeps the name it had. `mods.known_items.creator_name` takes the name from rim-sentinel's `mods.creators` when it has one, else from here. The step prints its own `RESULT creators` line, and is left for the next run when the item step stopped early.
 
 The two tables, and the views `mods.known_packages` and `mods.known_items` that merge them with rim-sentinel's, are made by `sql/mods-from-logs.sql`, applied in the SQL editor. They stay apart from rim-sentinel's `mods.items` on purpose: rim-sentinel reads that table back, queues a scan of any item whose stored version differs from Steam's, and skips an id already there when it looks for items it missed, so a row written from here would start or stop its scans. Nothing here writes a table of rim-sentinel's.
 

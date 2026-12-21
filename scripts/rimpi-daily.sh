@@ -5,7 +5,7 @@
 # 4. Sync the open week's logs to Supabase.
 # 5. Read Workshop ids and DLLs off the parts not yet read (identify).
 # 6. Load the Workshop id pairs into Supabase's mods schema, and refresh Steam's record of up to 1,500
-#    items, new ones first (workshop).
+#    items, new ones first, then name the creators due, about weekly each (workshop).
 # Installed on rimpi as ~/.local/share/rimworld-logs-db/jobs/daily.sh, run by rimworld-logs-db-daily.timer.
 set -euo pipefail
 data="$HOME/.local/share/rimworld-logs-db"

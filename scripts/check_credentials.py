@@ -72,8 +72,16 @@ def main() -> int:
         print(exc)
         return 1
 
+    try:
+        print("Steam key (optional, for creator names):", "set" if settings.steam_key(env) else "not set")
+        steam_ok = True
+    except ConfigError as exc:
+        print("Steam key:", exc)
+        steam_ok = False
+
     s3, name = bucket.r2_client(env), env["R2_BUCKET"]
     passed = [
+        steam_ok,
         attempt("head bucket", lambda: s3.head_bucket(Bucket=name) and None),
         attempt("list", lambda: {"objects": s3.list_objects_v2(Bucket=name, MaxKeys=5).get("KeyCount")}),
     ]

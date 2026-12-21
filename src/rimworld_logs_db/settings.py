@@ -27,9 +27,8 @@ R2_KEYS = ("R2_ENDPOINT", "R2_BUCKET", "R2_ACCESS_KEY_ID", "R2_SECRET_ACCESS_KEY
 SUPABASE_KEYS = ("SUPABASE_URL", "SUPABASE_SECRET_KEY")
 
 
-def load_env() -> dict[str, str]:
-    """Settings from the env file: KEY=value lines, comments and blanks skipped."""
-    path = Path(os.environ.get(ENV_VARIABLE) or DEFAULT_ENV)
+def read_env(path: Path) -> dict[str, str]:
+    """An env file's KEY=value lines, comments and blanks skipped."""
     try:
         lines = path.read_text().splitlines()
     except OSError as exc:
@@ -41,6 +40,25 @@ def load_env() -> dict[str, str]:
             key, _, value = line.partition("=")
             values[key.strip()] = value.strip()
     return values
+
+
+def load_env() -> dict[str, str]:
+    """Settings from the env file."""
+    return read_env(Path(os.environ.get(ENV_VARIABLE) or DEFAULT_ENV))
+
+
+def steam_key(env: dict[str, str]) -> str | None:
+    """The Steam Web API key: STEAM_API_KEY, or the one in the env file STEAM_ENV names, so a key
+    another project keeps is not copied. None when neither is set."""
+    if env.get("STEAM_API_KEY"):
+        return env["STEAM_API_KEY"]
+    if not env.get("STEAM_ENV"):
+        return None
+    path = Path(env["STEAM_ENV"]).expanduser()
+    key = read_env(path).get("STEAM_API_KEY")
+    if not key:
+        raise ConfigError(f"STEAM_API_KEY is not set in {path}, which STEAM_ENV names")
+    return key
 
 
 def require(env: dict[str, str], keys) -> None:

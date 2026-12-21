@@ -61,6 +61,13 @@ create table if not exists mods.log_items (
 -- rim-sentinel has not read. Rows written before this column fill in as each item is asked again.
 alter table mods.log_items add column if not exists tags text[] not null default '{}';
 
+-- creator_name: what Steam calls the creator's account, as of name_checked_at (null: never asked).
+-- Steam's record of an item gives only the id; `workshop` asks for the names, each about weekly. An
+-- account Steam no longer returns keeps the name it had. rim-sentinel names its own items' creators
+-- in mods.creators, which this project does not write.
+alter table mods.log_items add column if not exists creator_name text;
+alter table mods.log_items add column if not exists name_checked_at timestamptz;
+
 create index if not exists log_items_creator on mods.log_items (creator);
 
 -- As the rest of the schema: row-level security with no policy, so the API keys read nothing and
@@ -113,6 +120,7 @@ full join logged l on l.package_id = d.package_id and l.workshop_id = d.workshop
 -- daily) when it has read them, else from log_items; empty when neither has. game_versions: the
 -- versions the mod says it supports, from the About.xml rim-sentinel read of the version Steam
 -- serves when there is one, else the version tags.
+-- creator_name: from mods.creators when rim-sentinel has read the account's name, else from log_items.
 -- translation: the item holds only translations. rim-sentinel's verdict from that version's files
 -- when it has one (it catches a translation tagged Mod), else whether Steam's tags include
 -- Translation; null when neither has said.
@@ -139,8 +147,9 @@ with reach as (
   where not exists (select 1 from mods.items i where i.workshop_id = l.workshop_id)
     and (l.app_id = 294100 or l.app_id is null)
 )
-select s.workshop_id, s.source, s.title, s.creator, c.name as creator_name, s.created_at, s.updated_at,
-       s.hcontent, s.file_size, s.on_steam, s.banned, s.source_links, s.channel_links, s.checked_at,
+select s.workshop_id, s.source, s.title, s.creator,
+       coalesce(c.name, case when t.creator = s.creator then t.creator_name end) as creator_name,
+       s.created_at, s.updated_at, s.hcontent, s.file_size, s.on_steam, s.banned, s.source_links, s.channel_links, s.checked_at,
        coalesce(r.logs, 0) as logs, r.last_seen,
        g.tags,
        coalesce(nullif(s.about_versions, '{}'),
