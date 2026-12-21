@@ -1,6 +1,7 @@
 -- Two tables in the mods schema that this project writes from the logs, beside rim-sentinel's, and
 -- two views a reader starts from, which merge the two projects' tables.
--- Apply in the project's SQL editor, after rim-sentinel's sql/mods-schema.sql made the schema.
+-- Apply in the project's SQL editor, after rim-sentinel's sql/mods-schema.sql made the schema and
+-- its migrations added mods.versions.translation and mods.items.tags.
 -- Running it again changes nothing but the views, which it makes afresh.
 --
 -- They stay out of mods.items and mods.versions on purpose. rim-sentinel reads mods.items back:
@@ -108,9 +109,10 @@ full join logged l on l.package_id = d.package_id and l.workshop_id = d.workshop
 -- (mods.log_items, refreshed about monthly). checked_at is when that source last read Steam.
 -- on_steam: Steam served the item when last asked. logs and last_seen: logs whose mod list puts a
 -- mod in the item's folder, and the newest upload day among them; 0 and null for an item no log
--- shows. tags: the item's Workshop tags, from log_items whichever the source, empty until the logs
--- have asked Steam about it. game_versions: the versions the mod says it supports, from the
--- About.xml rim-sentinel read of the version Steam serves when there is one, else the version tags.
+-- shows. tags: the item's Workshop tags, from rim-sentinel (mods.items.tags, compared with Steam
+-- daily) when it has read them, else from log_items; empty when neither has. game_versions: the
+-- versions the mod says it supports, from the About.xml rim-sentinel read of the version Steam
+-- serves when there is one, else the version tags.
 -- translation: the item holds only translations. rim-sentinel's verdict from that version's files
 -- when it has one (it catches a translation tagged Mod), else whether Steam's tags include
 -- Translation; null when neither has said.
@@ -126,13 +128,13 @@ with reach as (
   select i.workshop_id, 'rim-sentinel'::text as source, i.title, i.creator, i.created_at, i.updated_at,
          i.latest_hcontent as hcontent, v.file_size, i.unavailable_since is null as on_steam, i.banned,
          i.source_links, i.channel_links, i.checked_at, v.supported_versions as about_versions,
-         v.translation as files_translation
+         v.translation as files_translation, i.tags as item_tags
   from mods.items i
   left join mods.versions v on v.workshop_id = i.workshop_id and v.hcontent = i.latest_hcontent
   union all
   select l.workshop_id, 'logs'::text, l.title, l.creator, l.created_at, l.updated_at,
          l.hcontent, l.file_size, l.result = 1, coalesce(l.banned, false),
-         l.source_links, l.channel_links, l.checked_at, null::text[], null::boolean
+         l.source_links, l.channel_links, l.checked_at, null::text[], null::boolean, null::text[]
   from mods.log_items l
   where not exists (select 1 from mods.items i where i.workshop_id = l.workshop_id)
     and (l.app_id = 294100 or l.app_id is null)
@@ -140,15 +142,16 @@ with reach as (
 select s.workshop_id, s.source, s.title, s.creator, c.name as creator_name, s.created_at, s.updated_at,
        s.hcontent, s.file_size, s.on_steam, s.banned, s.source_links, s.channel_links, s.checked_at,
        coalesce(r.logs, 0) as logs, r.last_seen,
-       coalesce(t.tags, '{}') as tags,
+       g.tags,
        coalesce(nullif(s.about_versions, '{}'),
-                array(select tag from unnest(t.tags) as tag where tag ~ '^[0-9]+\.[0-9]+$')) as game_versions,
+                array(select tag from unnest(g.tags) as tag where tag ~ '^[0-9]+\.[0-9]+$')) as game_versions,
        coalesce(s.files_translation,
-                case when cardinality(t.tags) > 0 then 'Translation' = any(t.tags) end) as translation
+                case when cardinality(g.tags) > 0 then 'Translation' = any(g.tags) end) as translation
 from steam s
 left join mods.creators c on c.steamid = s.creator
 left join reach r on r.workshop_id = s.workshop_id
-left join mods.log_items t on t.workshop_id = s.workshop_id;
+left join mods.log_items t on t.workshop_id = s.workshop_id
+cross join lateral (select coalesce(s.item_tags, t.tags, '{}') as tags) g;
 
 grant select on mods.known_packages, mods.known_items to service_role;
 
