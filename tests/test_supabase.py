@@ -1,10 +1,14 @@
 """Keeping the two Supabase tables in step with the index."""
 
+import io
+import urllib.error
+
 import pytest
 
 from rimworld_logs_db import listing, supabase
 from rimworld_logs_db.common import ConfigError, UploadError
 
+ENV = {"SUPABASE_URL": "https://x.supabase.co", "SUPABASE_SECRET_KEY": "SECRET"}
 SHARD = "week=2026-W46/part-000.parquet"
 REMOVED_AT = "2026-11-19T00:00:00Z"
 
@@ -130,3 +134,25 @@ def test_a_learned_removal_drops_a_log_already_downloaded(con, data, stage_log, 
     assert supabase.sync_removed(con, fake_supabase.env, data) == (1, 0)
     assert con.execute("SELECT state FROM gists WHERE id = ?", ("c" * 32,)).fetchone() == ("removed",)
     assert not staged.exists()
+
+
+def test_the_databases_size_comes_from_the_metrics(monkeypatch):
+    metrics = [
+        b"# HELP pg_database_size_mb Disk space used by the database\n"
+        b'pg_database_size_mb{service_type="postgresql"} 257.4\nother_mb 900\n',
+        b"other_mb 900\n",
+    ]
+    monkeypatch.setattr(supabase.urllib.request, "urlopen", lambda call, timeout: io.BytesIO(metrics.pop(0)))
+    assert supabase.database_mb(ENV) == 257.4
+    with pytest.raises(UploadError, match="do not say how big"):
+        supabase.database_mb(ENV)
+
+
+def test_a_refused_look_at_the_metrics_does_not_print_the_key(monkeypatch):
+    def refuse(call, timeout):
+        raise urllib.error.HTTPError(call.full_url, 401, "no", {}, None)
+
+    monkeypatch.setattr(supabase.urllib.request, "urlopen", refuse)
+    with pytest.raises(UploadError, match="HTTP 401") as stopped:
+        supabase.database_mb(ENV)
+    assert "SECRET" not in str(stopped.value)

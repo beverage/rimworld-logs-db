@@ -251,7 +251,7 @@ Then the full run, once `sql/mods-from-logs.sql` is applied:
 uv run rimworld-logs-db pull --yield-to rim-sentinel.service --yield-to rimworld-logs-db-daily.service
 ```
 
-An item that could not be read is counted as failed and is due again on the next run, except one Steam does not serve: its row says `refused` in `about_parse`, and it is due again when its author updates it. When over half of a batch fails, the run stops: that is Steam, not the items. A run cut off between a part's file and its rows reads those items again and writes a second file for them, so count files by distinct `workshop_id`, `hcontent` and `path`.
+An item that could not be read is counted as failed and is due again on the next run, except one Steam denies access to or no longer has: its row says `refused` in `about_parse`, and it is due again when its author updates it. When over half of a batch fails, the run stops: that is Steam, not the items. It also stops when the whole database is bigger than 450 MB (`--max-database-mb`), which it looks up about once a minute, because rim-sentinel writes to the same project and Supabase's free plan makes one read-only at 500 MB. A run cut off between a part's file and its rows reads those items again and writes a second file for them, so count files by distinct `workshop_id`, `hcontent` and `path`.
 
 ## Reading the mod lists again after a parser fix
 

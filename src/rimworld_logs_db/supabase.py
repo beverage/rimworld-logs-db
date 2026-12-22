@@ -19,7 +19,9 @@ exposed beside it.
 
 from __future__ import annotations
 
+import base64
 import json
+import re
 import sqlite3
 import urllib.error
 import urllib.request
@@ -76,6 +78,25 @@ def request(
                 f" apply {SCHEMA_FILES.get(schema, 'its schema file')} in the project's SQL editor"
             ) from exc
         raise UploadError(f"Supabase answered HTTP {exc.code}: {detail}") from exc
+
+
+def database_mb(env: dict[str, str]) -> float:
+    """The size of the project's whole database in MB, from Supabase's own metrics."""
+    require(env, SUPABASE_KEYS)
+    login = base64.b64encode(f"service_role:{env['SUPABASE_SECRET_KEY']}".encode()).decode()
+    call = urllib.request.Request(
+        env["SUPABASE_URL"].rstrip("/") + "/customer/v1/privileged/metrics",
+        headers={"Authorization": f"Basic {login}", "User-Agent": USER_AGENT},
+    )
+    try:
+        with urllib.request.urlopen(call, timeout=60) as response:
+            metrics = response.read().decode("utf-8", "replace")
+    except urllib.error.HTTPError as exc:
+        raise UploadError(f"Supabase's metrics answered HTTP {exc.code}") from exc
+    sizes = re.findall(r"^pg_database_size_mb(?:\{[^}]*\})?\s+([0-9.eE+]+)", metrics, re.MULTILINE)
+    if not sizes:
+        raise UploadError("Supabase's metrics do not say how big the database is")
+    return max(map(float, sizes))
 
 
 def sync_logs(con: sqlite3.Connection, env: dict[str, str]) -> int:

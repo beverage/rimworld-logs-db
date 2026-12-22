@@ -15,6 +15,7 @@
 using System.Text.Json;
 using SteamKit2;
 using SteamKit2.CDN;
+using SteamKit2.Internal;
 
 const uint App = 294100; // RimWorld; its Workshop items are in the depot of the same number
 const ulong MaxAbout = 1_000_000;
@@ -80,7 +81,7 @@ async Task<object> ReadAsync(string[] parts)
         {
             error = exc switch
             {
-                NoCode => "no request code",
+                NoCode refusal => refusal.Message,
                 SteamKitWebRequestException web => $"HTTP {(int)web.StatusCode}",
                 _ => exc.GetType().Name,
             };
@@ -95,9 +96,11 @@ async Task<object> ReadAsync(string[] parts)
 async Task<object> FetchAsync(string id, string hcontent, ulong manifest)
 {
     // Steam's leave to fetch this manifest, good for a few minutes. None for an item it will not serve.
-    var code = await session.Content.GetManifestRequestCode(App, App, manifest, "public");
+    // Asked here and not through SteamContent, which returns 0 for every failure and drops the reason.
+    var leave = await session.Directory.GetManifestRequestCode(new() { app_id = App, depot_id = App, manifest_id = manifest });
+    var code = leave.Body.manifest_request_code;
     if (code == 0)
-        throw new NoCode();
+        throw new NoCode(leave.Result);
     var server = session.NextServer();
     var list = await session.Cdn.DownloadManifestAsync(App, manifest, code, server, session.DepotKey);
     var files = new List<object[]>();
@@ -141,8 +144,10 @@ async Task<object> FetchAsync(string id, string hcontent, ulong manifest)
     };
 }
 
-/// <summary>Steam gave no request code: the item is private, banned or gone.</summary>
-sealed class NoCode : Exception;
+/// <summary>Steam gave no request code. When it denies access, the item is private, banned or gone; any
+/// other reason is trouble with Steam, and says nothing about the item.</summary>
+sealed class NoCode(EResult said)
+    : Exception(said == EResult.AccessDenied ? "no request code" : $"no request code: {said}");
 
 /// <summary>One anonymous login, made again only when the connection drops.</summary>
 sealed class Session : IDisposable
@@ -163,6 +168,7 @@ sealed class Session : IDisposable
     int next, logins;
 
     public SteamContent Content { get; }
+    public ContentServerDirectory Directory { get; }
     public Client Cdn { get; }
     public byte[] DepotKey { get; private set; } = [];
 
@@ -173,6 +179,7 @@ sealed class Session : IDisposable
         user = client.GetHandler<SteamUser>()!;
         apps = client.GetHandler<SteamApps>()!;
         Content = client.GetHandler<SteamContent>()!;
+        Directory = client.GetHandler<SteamUnifiedMessages>()!.CreateService<ContentServerDirectory>();
         Cdn = new Client(client);
         callbacks.Subscribe<SteamClient.ConnectedCallback>(_ => user.LogOnAnonymous());
         callbacks.Subscribe<SteamUser.LoggedOnCallback>(c => answer.TrySetResult(c.Result.ToString()));

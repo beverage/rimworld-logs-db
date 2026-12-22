@@ -188,9 +188,17 @@ def build_parser() -> argparse.ArgumentParser:
     whole.add_argument("--limit", type=int, default=0, help="read at most this many items")
     whole.add_argument("--skip-list", action="store_true", help="read what is due without listing the Workshop first")
     whole.add_argument("--workers", type=int, default=pull.WORKERS, help="items read at once")
+    whole.add_argument(
+        "--max-database-mb",
+        type=float,
+        default=pull.MAX_DATABASE_MB,
+        help="stop once the whole database is bigger than this",
+    )
     whole.add_argument("--sample", type=int, default=0, help="a trial: read this many items picked at random")
     whole.add_argument("--out", type=Path, help="the trial's folder; nothing goes to Supabase or the bucket")
-    whole.set_defaults(run=lambda a: pull.pull(a.yield_to, a.limit, a.skip_list, a.sample, a.out, a.workers))
+    whole.set_defaults(
+        run=lambda a: pull.pull(a.yield_to, a.limit, a.skip_list, a.sample, a.out, a.workers, a.max_database_mb)
+    )
 
     status = commands.add_parser("status", help="counts by state and disk use")
     status.set_defaults(run=lambda a: pipeline.status(a.data))

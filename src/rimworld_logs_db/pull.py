@@ -26,6 +26,7 @@ import base64
 import contextlib
 import datetime as dt
 import gzip
+import http.client
 import json
 import random
 import subprocess
@@ -71,6 +72,10 @@ FILE_SCHEMA = pa.schema(
 REFUSED = ("no request code", "HTTP 404")
 MAX_PACKAGE_ID = 500  # characters; Postgres refuses to index a value of over about 2,700 bytes
 RETRY_WAITS = (5, 30, 120)
+# A run stops above this. rim-sentinel writes to the same database, and Supabase's free plan makes a
+# project read-only at 500 MB.
+MAX_DATABASE_MB = 450
+SIZE_EVERY = 60  # seconds between two looks at the size
 
 Send = Callable[..., bytes]
 Wait = Callable[[], None]
@@ -87,6 +92,22 @@ class Waiting:
         began = time.monotonic()
         self.wait()
         self.seconds += time.monotonic() - began
+
+
+def with_room(wait: Wait, size: Callable[[], float], most: float) -> Wait:
+    """The same wait, which also stops the run once the database is bigger than `most` MB."""
+    looked: float | None = None
+
+    def call() -> None:
+        nonlocal looked
+        wait()
+        if looked is None or time.monotonic() - looked >= SIZE_EVERY:
+            now = size()
+            if now > most:
+                raise GiveUp(f"the database holds {now:.0f} MB, over this run's limit of {most:.0f} MB")
+            looked = time.monotonic()
+
+    return call
 
 
 def required(detail: dict) -> list[int] | None:
@@ -395,7 +416,7 @@ def patient(send: Send) -> Send:
         for seconds in RETRY_WAITS:
             try:
                 return send(*args)
-            except (OSError, UploadError) as exc:
+            except (OSError, http.client.HTTPException, UploadError) as exc:
                 if isinstance(exc, UploadError) and "HTTP 5" not in str(exc):
                     raise
                 say(f"  Supabase: {type(exc).__name__}, trying again in {seconds} s")
@@ -448,6 +469,7 @@ def pull(
     sample: int = 0,
     out: Path | None = None,
     workers: int = WORKERS,
+    max_database_mb: float = MAX_DATABASE_MB,
 ) -> int:
     if bool(sample) != bool(out):
         raise ConfigError("--sample and --out go together: a trial reads that many items into that folder")
@@ -455,7 +477,8 @@ def pull(
     key, command = steam_key(env), reader_command(env)
     if not key:
         raise ConfigError("the Workshop's list needs a Steam key: set STEAM_API_KEY or STEAM_ENV in the env file")
-    wait = Waiting(identify.yielding(yield_to))
+    give_way = identify.yielding(yield_to)
+    wait = Waiting(give_way)
     pa.set_cpu_count(1)
     if sample:
         try:
@@ -468,6 +491,10 @@ def pull(
     @patient
     def send(method: str, path: str, body=None, prefer: str | None = None) -> bytes:
         return supabase.request(env, method, path, body, prefer, schema=workshop.SCHEMA)
+
+    # `patient` tries the size again too: a run must not go on without knowing it.
+    size = patient(lambda: supabase.database_mb(env))
+    wait = Waiting(with_room(give_way, size, max_database_mb))
 
     # Asked first, so a table without the new columns stops this before an hour of listing.
     todo = due(send)

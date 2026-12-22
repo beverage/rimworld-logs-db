@@ -2,6 +2,7 @@
 
 import base64
 import gzip
+import http.client
 import json
 import sys
 import urllib.parse
@@ -231,6 +232,13 @@ def test_an_item_steam_does_not_serve_is_noted_and_one_that_failed_is_left_due()
     assert set(pull.files_table(stored).column("workshop_id").to_pylist()) == {1, 2}
 
 
+def test_an_item_steam_was_too_busy_for_is_left_due():
+    stored = []
+    counts = read([(1, "7"), (2, "7"), (503, "7")], stored.extend)
+    assert sorted(a["id"] for a in stored) == ["1", "2"]
+    assert (counts["failed"], counts["error: no request code: Busy"]) == (1, 1)
+
+
 def test_a_reader_that_stops_ends_the_run_and_keeps_what_was_read(monkeypatch):
     monkeypatch.setattr(pull, "CHUNK", 2)
     stored = []
@@ -327,7 +335,7 @@ def test_an_item_is_due_until_its_current_version_was_read():
 
 def test_a_dropped_connection_or_a_server_error_is_tried_again_and_a_refusal_is_not(monkeypatch):
     monkeypatch.setattr(pull.time, "sleep", lambda seconds: None)
-    script = [OSError("reset"), UploadError("Supabase answered HTTP 503: x"), b"ok"]
+    script = [OSError("reset"), http.client.IncompleteRead(b""), UploadError("Supabase answered HTTP 503: x"), b"ok"]
 
     def send(*args):
         got = script.pop(0)
@@ -345,6 +353,7 @@ def test_a_dropped_connection_or_a_server_error_is_tried_again_and_a_refusal_is_
 def machine(monkeypatch):
     monkeypatch.setattr(pull, "load_env", lambda: {"STEAM_API_KEY": "KEY", "R2_BUCKET": "stand-in"})
     monkeypatch.setattr(pull, "reader_command", lambda env: READER)
+    monkeypatch.setattr(pull.supabase, "database_mb", lambda env: 257.0)
 
 
 def test_a_trial_writes_only_to_its_folder(machine, steam, monkeypatch, tmp_path, capsys):
@@ -395,6 +404,31 @@ def test_a_full_run_lists_asks_about_what_the_list_left_out_and_reads_what_is_du
     said = capsys.readouterr().out
     assert "RESULT pull-list ok listed=2 new=1 unseen=1" in said
     assert "RESULT pull-read ok due=2 read=2" in said
+
+
+def test_a_full_run_stops_before_the_database_is_full(machine, steam, monkeypatch, capsys):
+    asked = steam(page("b", detail(1), total=1), page("b", total=1))
+    monkeypatch.setattr(pull.supabase, "database_mb", lambda env: 451.0)
+    monkeypatch.setattr(pull, "due", lambda send: [])
+    monkeypatch.setattr(pull.workshop, "checked", lambda send: {})
+    assert pull.pull([]) == 1
+    assert asked == []
+    said = capsys.readouterr()
+    assert "RESULT pull-list stopped" in said.out
+    assert "451 MB, over this run's limit of 450 MB" in said.err
+
+
+def test_the_size_is_looked_at_about_once_a_minute_and_stops_a_run_that_is_under_way(monkeypatch):
+    clock, sizes, waits = [0.0], [300.0, 451.0], []
+    monkeypatch.setattr(pull.time, "monotonic", lambda: clock[0])
+    wait = pull.with_room(lambda: waits.append(1), lambda: sizes.pop(0), 450)
+    wait()
+    clock[0] = 59.0
+    wait()
+    assert (len(waits), sizes) == (2, [451.0])
+    clock[0] = 60.0
+    with pytest.raises(GiveUp, match="451 MB"):
+        wait()
 
 
 def test_a_sample_needs_a_folder_and_the_list_needs_a_key(monkeypatch, machine):
