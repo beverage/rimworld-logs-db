@@ -8,7 +8,7 @@ import urllib.error
 import pytest
 from test_workshop import Recorder
 
-from rimworld_logs_db import creators, settings, workshop
+from rimworld_logs_db import creators, settings, steamapi, workshop
 from rimworld_logs_db.common import ConfigError, GiveUp
 
 NOW = dt.datetime(2026, 12, 21, 12, tzinfo=dt.UTC)
@@ -135,8 +135,8 @@ def http_error(code):
 def steam(monkeypatch):
     def install(*answers):
         fake = Steam(*answers)
-        monkeypatch.setattr(creators.urllib.request, "urlopen", fake)
-        monkeypatch.setattr(creators.time, "sleep", lambda seconds: None)
+        monkeypatch.setattr(steamapi.urllib.request, "urlopen", fake)
+        monkeypatch.setattr(steamapi.time, "sleep", lambda seconds: None)
         return fake
 
     return install
@@ -187,12 +187,12 @@ def test_none_of_many_accounts_is_a_failed_answer_but_none_of_a_few_is_not(steam
 
 
 def test_an_error_about_the_header_does_not_print_the_key(monkeypatch):
-    monkeypatch.setattr(creators.time, "sleep", lambda seconds: None)
+    monkeypatch.setattr(steamapi.time, "sleep", lambda seconds: None)
 
     def refuse(request, timeout):
         request.get_header("X-webapi-key").encode("latin-1")
 
-    monkeypatch.setattr(creators.urllib.request, "urlopen", refuse)
+    monkeypatch.setattr(steamapi.urllib.request, "urlopen", refuse)
     with pytest.raises(GiveUp) as stopped:
         creators.names("SECRET\u201d", ["1"])
     assert "SECRET" not in str(stopped.value)

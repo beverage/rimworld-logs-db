@@ -7,6 +7,7 @@ reported by name only.
 from __future__ import annotations
 
 import os
+import shutil
 from pathlib import Path
 
 from .common import ConfigError
@@ -20,6 +21,8 @@ RELEASE_1_6 = "2025-07-11"
 
 DEFAULT_DATA = Path.home() / ".local" / "share" / "rimworld-logs-db"
 DEFAULT_ENV = Path.home() / ".config" / "rimworld-logs-db" / "env"
+# The Workshop reader (reader/), as `dotnet publish -o build/workshop-reader` leaves it.
+DEFAULT_READER = Path(__file__).resolve().parents[2] / "build" / "workshop-reader" / "workshop-reader.dll"
 DATA_VARIABLE = "RIMWORLD_LOGS_DB_DATA"
 ENV_VARIABLE = "RIMWORLD_LOGS_DB_ENV"
 
@@ -66,3 +69,14 @@ def require(env: dict[str, str], keys) -> None:
     missing = [key for key in keys if not env.get(key)]
     if missing:
         raise ConfigError("not set in the env file: " + ", ".join(missing))
+
+
+def reader_command(env: dict[str, str]) -> list[str]:
+    """How to start the Workshop reader: DOTNET and WORKSHOP_READER, or dotnet from ~/.dotnet or the
+    path and the build in this checkout."""
+    home = Path.home() / ".dotnet" / "dotnet"
+    dotnet = env.get("DOTNET") or shutil.which("dotnet") or str(home)
+    reader = Path(env.get("WORKSHOP_READER") or DEFAULT_READER).expanduser()
+    if not reader.is_file():
+        raise ConfigError(f"the Workshop reader is not built: {reader} is missing (docs/maintaining.md)")
+    return [str(Path(dotnet).expanduser()), str(reader)]

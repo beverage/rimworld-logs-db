@@ -39,6 +39,8 @@ from .settings import load_env, steam_key
 SCHEMA = "mods"
 PAIRS = "log_workshop_ids"
 ITEMS = "log_items"
+# The columns only `pull` fills, from the Workshop's list.
+LISTED = ("required_items", "content_descriptors")
 SENTINEL = "items"  # rim-sentinel's table: read here, never written
 BATCH = 1000
 PAGE = 1000
@@ -138,14 +140,14 @@ def tags(detail: dict) -> list[str]:
     """The item's Workshop tags in Steam's order ("Mod", "1.7", "Translation"), each once."""
     out: list[str] = []
     for entry in detail.get("tags") or []:
-        tag = entry.get("tag") if isinstance(entry, dict) else None
+        tag = creators.storable(entry.get("tag") or "") if isinstance(entry, dict) else None
         if tag and tag not in out:
             out.append(tag)
     return out
 
 
 def item_row(detail: dict, stamp: str) -> dict | None:
-    """A log_items row from one of Steam's records: every column for a public item, the result alone
+    """A log_items row from one of Steam's records: all it says of a public item, the result alone
     for one Steam keeps from view, None for any other answer (which says nothing about the item)."""
     workshop_id = int(detail.get("publishedfileid") or 0)
     result = detail.get("result")
@@ -158,11 +160,14 @@ def item_row(detail: dict, stamp: str) -> dict | None:
     description = creators.storable(detail.get("description") or "")
     found = links.extract(description)
     hcontent = str(detail.get("hcontent_file") or "")
+    # Only the Workshop's list says these. Left out of a row made from any other answer, so that
+    # sending the row leaves the column as it is.
+    listed = {column: detail[column] for column in LISTED if column in detail}
     return {
         "workshop_id": workshop_id,
         "result": FOUND,
         "app_id": int(detail.get("consumer_app_id") or 0) or None,
-        "title": detail.get("title") or "",
+        "title": creators.storable(detail.get("title") or ""),
         "creator": str(detail.get("creator") or "") or None,
         "created_at": when(detail.get("time_created")),
         "updated_at": when(detail.get("time_updated")),
@@ -175,8 +180,18 @@ def item_row(detail: dict, stamp: str) -> dict | None:
         "description": description,
         "preview_url": detail.get("preview_url") or None,
         "subscriptions": int(detail.get("subscriptions") or 0),
+        **listed,
         "checked_at": stamp,
     }
+
+
+def send_items(send: Send, rows: list[dict]) -> None:
+    """Upsert item_row's rows. A request's rows must share their keys, so the result-only ones go
+    apart; they touch no other column, so a row that had a title keeps it."""
+    for result in (FOUND, GONE):
+        batch = [row for row in rows if row["result"] == result]
+        if batch:
+            send("POST", f"/rest/v1/{ITEMS}?on_conflict=workshop_id", batch, UPSERT)
 
 
 def fill_items(
@@ -197,16 +212,10 @@ def fill_items(
             row = item_row(detail, stamp)
             if row is not None and row["workshop_id"] in chunk:
                 rows[row["workshop_id"]] = row
-        found = [row for row in rows.values() if row["result"] == FOUND]
-        gone = [row for row in rows.values() if row["result"] == GONE]
-        # A request's rows must share their keys. The result-only rows touch no other column, so a
-        # row that had a title keeps it.
-        for batch in (found, gone):
-            if batch:
-                send("POST", f"/rest/v1/{ITEMS}?on_conflict=workshop_id", batch, UPSERT)
+        send_items(send, list(rows.values()))
         counts["asked"] += len(chunk)
-        counts["found"] += len(found)
-        counts["gone"] += len(gone)
+        counts["found"] += sum(row["result"] == FOUND for row in rows.values())
+        counts["gone"] += sum(row["result"] == GONE for row in rows.values())
         counts["no_answer"] += len(chunk) - len(rows)
         if (start // repos.STEAM_BATCH) % 20 == 19 or start + repos.STEAM_BATCH >= len(workshop_ids):
             say(f"  Steam: {counts['asked']}/{len(workshop_ids)} items")

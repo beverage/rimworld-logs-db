@@ -68,7 +68,7 @@ SUPABASE_SECRET_KEY=
 STEAM_ENV=
 ```
 
-`STEAM_ENV` is optional: the path of an env file that holds `STEAM_API_KEY`, a Steam Web API key. On rimpi it names rim-sentinel's (`~/.config/rim-sentinel/env`), so there is one copy of the key. `STEAM_API_KEY` can be set here instead. Only the creator names in `workshop` use it; without one that step is skipped.
+`STEAM_ENV` is optional: the path of an env file that holds `STEAM_API_KEY`, a Steam Web API key. On rimpi it names rim-sentinel's (`~/.config/rim-sentinel/env`), so there is one copy of the key. `STEAM_API_KEY` can be set here instead. The creator names in `workshop` use it, and are skipped without one; `pull` needs it.
 
 A bucket created in R2's EU jurisdiction is served only from the `.eu.` host. Through the default host, `https://<account id>.r2.cloudflarestorage.com`, every call to it returns "access denied".
 
@@ -218,7 +218,40 @@ uv run rimworld-logs-db workshop --yield-to rim-sentinel.service --yield-to rimw
 
 On rimpi both steps run at the end of the daily job, after `sync`: `identify` reads the day's new part, and `workshop --limit 6000` reloads the pairs and asks Steam about at most 6,000 items, 60 calls. At 7 days a full refresh of about 33,000 items needs about 4,800 a day, so the cap leaves room for new mods and for catching up. `scripts/rimpi-daily.sh` is the job as installed there.
 
-A column added to `log_items` fills in as each item is asked again. To fill it at once, run `workshop --refresh-after 0` (with the same `--yield-to`), which asks about every item, about 330 calls; tags were added this way, and so were the description, preview address and subscriber count. The tags carry the game versions authors mark (`1.6`, `1.7`), and `mods.known_items.game_versions` uses them for items whose About.xml rim-sentinel has not read. `mods.known_items.translation` likewise takes rim-sentinel's verdict from the item's files when it has one, else the Translation tag. The view takes the tags from rim-sentinel's `mods.items.tags` where it has read them, so that column (rim-sentinel's `20261221130000_item_tags.sql`) must exist before `sql/mods-from-logs.sql` is run again. So must `mods.items.content_descriptors` (`20261222180000_item_content_descriptors.sql`), Steam's marks for mature content, which `mods.known_items.content_descriptors` shows for rim-sentinel's items; for any other item it is null, meaning not known.
+A column added to `log_items` fills in as each item is asked again. To fill it at once, run `workshop --refresh-after 0` (with the same `--yield-to`), which asks about every item, about 330 calls; tags were added this way, and so were the description, preview address and subscriber count. The tags carry the game versions authors mark (`1.6`, `1.7`), and `mods.known_items.game_versions` uses them for items whose About.xml rim-sentinel has not read. `mods.known_items.translation` likewise takes rim-sentinel's verdict from the item's files when it has one, else the Translation tag. The view takes the tags from rim-sentinel's `mods.items.tags` where it has read them, so that column (rim-sentinel's `20261221130000_item_tags.sql`) must exist before `sql/mods-from-logs.sql` is run again. So must `mods.items.content_descriptors` (`20261222180000_item_content_descriptors.sql`), Steam's marks for mature content, which `mods.known_items.content_descriptors` shows where rim-sentinel has read them, else those `pull` read; null means not known.
+
+## Reading the whole Workshop
+
+`pull` reads every RimWorld item on the Workshop, about 71,000, from Steam. It has two steps, and each takes up where an earlier run stopped.
+
+1. **List.** IPublishedFileService/QueryFiles returns the whole Workshop, 100 items a page, with the same facts `workshop` gets, and each item becomes a row of `mods.log_items`. The list also gives the item's required items, the Workshop ids its author picked on the Steam page (`required_items`). It gives Steam's marks for mature content too, by number (`content_descriptors`; the SQL file lists them). Steam leaves that field out of an item with no marks, so an item without it is stored with an empty list. `workshop` gets neither column, so they are as of the last `pull`. They can differ from `dependencies`, which is what About.xml declares. `mods.known_items` shows them for every item, rim-sentinel's included. Items in the table that the list left out (unlisted, hidden or deleted) are then asked about by id. The list has to reach 98% of the total Steam states, or the step stops and says so.
+2. **Read.** Each item whose current version was not read yet goes to the Workshop reader, which returns the version's file list and its About/About.xml. What About.xml says goes to the item's row (`package_id`, `about_name`, `supported_versions` and the rest). The file list, with each file's size and SHA-1, goes to the bucket as `workshop_files/<run>-<part>.parquet`, 1,000 items to a file. The file goes up first, so a row that says it was read always has its file list. No other file of a mod is fetched.
+
+The creators' names are filled in last, as `workshop` does.
+
+A row of `log_items` therefore no longer means that a log named the item; `log_workshop_ids` says that, and `mods.known_items.source` reads `workshop` for an item no log shows.
+
+The reader is a small C# program in `reader/`, built on SteamKit2. It logs in to Steam once, anonymously, and keeps that login for the whole run, because Steam limits logins per address and rim-sentinel needs them. Build it where the .NET SDK is and copy `build/workshop-reader` to the same place on the machine that runs `pull`, which needs only the .NET runtime (9 or later):
+
+```
+dotnet publish reader/workshop-reader.csproj -c Release -o build/workshop-reader
+```
+
+`DOTNET` and `WORKSHOP_READER` in the env file name another runtime or build.
+
+Try it first with a trial, which lists the Workshop, reads that many items picked at random, and writes to a new folder only, never to Supabase or the bucket:
+
+```
+uv run rimworld-logs-db pull --yield-to rim-sentinel.service --sample 2000 --out ~/pull-trial
+```
+
+Then the full run, once `sql/mods-from-logs.sql` is applied:
+
+```
+uv run rimworld-logs-db pull --yield-to rim-sentinel.service --yield-to rimworld-logs-db-daily.service
+```
+
+An item that could not be read is counted as failed and is due again on the next run, except one Steam does not serve: its row says `refused` in `about_parse`, and it is due again when its author updates it. When over half of a batch fails, the run stops: that is Steam, not the items. A run cut off between a part's file and its rows reads those items again and writes a second file for them, so count files by distinct `workshop_id`, `hcontent` and `path`.
 
 ## Reading the mod lists again after a parser fix
 

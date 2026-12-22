@@ -16,21 +16,15 @@ reads nor writes that table; mods.known_items prefers it and falls back to the n
 from __future__ import annotations
 
 import datetime as dt
-import http.client
 import json
-import time
-import urllib.error
 import urllib.parse
-import urllib.request
 from collections.abc import Callable
 
-from . import listing, supabase
+from . import steamapi, supabase
 from .common import GiveUp, now_iso, say
-from .settings import USER_AGENT
 
-PLAYERS = "https://api.steampowered.com/ISteamUser/GetPlayerSummaries/v2/"
+PLAYERS = "/ISteamUser/GetPlayerSummaries/v2/"
 STEAM_BATCH = 100  # the most accounts one call takes
-STEAM_PAUSE = 1.0
 MAX_AGE_DAYS = 7
 # Steam returning none of this many accounts is a failed answer, not that many deleted accounts.
 HOLLOW = 10
@@ -47,32 +41,15 @@ def storable(name: str) -> str:
 
 
 def names(key: str, steamids: list[str]) -> dict[str, str]:
-    """The name of each account Steam returns, of up to 100.
+    """The name of each account Steam returns, of up to 100."""
 
-    Errors are reported by type alone: Python's own message about a header it cannot send quotes
-    the header, which is the key."""
-    query = urllib.parse.urlencode({"steamids": ",".join(steamids)})
-    headers = {"User-Agent": USER_AGENT, "x-webapi-key": key}
-    delay, last = 2.0, ""
-    for _ in range(listing.ATTEMPTS):
-        time.sleep(STEAM_PAUSE)
-        request = urllib.request.Request(f"{PLAYERS}?{query}", headers=headers)
-        try:
-            with urllib.request.urlopen(request, timeout=60) as response:
-                players = json.loads(response.read())["response"]["players"]
-            if players or len(steamids) < HOLLOW:
-                found = {str(p.get("steamid")): storable(p.get("personaname") or "") for p in players}
-                return {steamid: name for steamid, name in found.items() if name}
-            last = "an answer with no accounts"
-        except urllib.error.HTTPError as exc:
-            last = f"HTTP {exc.code}"
-            if exc.code in (400, 401, 403):
-                raise GiveUp(f"Steam's account names: {last}, so the Steam key was refused or is missing") from exc
-        except (urllib.error.URLError, http.client.HTTPException, OSError, ValueError, KeyError) as exc:
-            last = type(exc).__name__
-        time.sleep(delay)
-        delay = min(delay * 2, 300.0)
-    raise GiveUp(f"Steam's account names: still failing, last {last}")
+    def hollow(answer: dict) -> str | None:
+        none = not answer["players"] and len(steamids) >= HOLLOW
+        return "an answer with no accounts" if none else None
+
+    answer = steamapi.get(PLAYERS, {"steamids": ",".join(steamids)}, key, "Steam's account names", hollow)
+    found = {str(p.get("steamid")): storable(p.get("personaname") or "") for p in answer["players"]}
+    return {steamid: name for steamid, name in found.items() if name}
 
 
 def read_items(send: Send, steamids: list[str] | None = None) -> list[dict]:

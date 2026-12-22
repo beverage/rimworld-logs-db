@@ -12,7 +12,7 @@ import os
 import sqlite3
 from pathlib import Path
 
-from . import bucket, download, identify, listing, packing, pipeline, removal, reparse, repos, supabase, workshop
+from . import bucket, download, identify, listing, packing, pipeline, pull, removal, reparse, repos, supabase, workshop
 from .common import ConfigError, OutOfDate, UploadError, say
 from .settings import DATA_VARIABLE, DEFAULT_DATA, RELEASE_1_6
 
@@ -176,6 +176,21 @@ def build_parser() -> argparse.ArgumentParser:
     )
     items.add_argument("--dry-run", action="store_true", help="read and count, and write nothing")
     items.set_defaults(run=lambda a: workshop.load(a.yield_to, a.refresh_after, a.limit, a.dry_run))
+
+    whole = commands.add_parser("pull", help="read every Workshop item's record, About.xml and file list from Steam")
+    whole.add_argument(
+        "--yield-to",
+        action="append",
+        default=[],
+        metavar="UNIT",
+        help="wait while this systemd user unit runs; may be given more than once",
+    )
+    whole.add_argument("--limit", type=int, default=0, help="read at most this many items")
+    whole.add_argument("--skip-list", action="store_true", help="read what is due without listing the Workshop first")
+    whole.add_argument("--workers", type=int, default=pull.WORKERS, help="items read at once")
+    whole.add_argument("--sample", type=int, default=0, help="a trial: read this many items picked at random")
+    whole.add_argument("--out", type=Path, help="the trial's folder; nothing goes to Supabase or the bucket")
+    whole.set_defaults(run=lambda a: pull.pull(a.yield_to, a.limit, a.skip_list, a.sample, a.out, a.workers))
 
     status = commands.add_parser("status", help="counts by state and disk use")
     status.set_defaults(run=lambda a: pipeline.status(a.data))

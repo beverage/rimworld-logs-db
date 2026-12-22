@@ -199,6 +199,8 @@ def test_a_hidden_item_writes_its_result_alone_and_a_failure_writes_nothing():
         "checked_at": STAMP,
     }
     assert workshop.item_row({"publishedfileid": "7", "result": 2}, STAMP) is None
+    # Asked by id, Steam does not say what an item requires: the row must leave that column alone.
+    assert "required_items" not in workshop.item_row(detail(42), STAMP)
     assert workshop.item_row({"result": 1}, STAMP) is None
 
 

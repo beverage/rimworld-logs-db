@@ -80,7 +80,43 @@ alter table mods.log_items add column if not exists description text;
 alter table mods.log_items add column if not exists preview_url text;
 alter table mods.log_items add column if not exists subscriptions integer;
 
+-- required_items: the Workshop ids under "Required items" on the item's Steam page, in Steam's order.
+-- Its author sets them there by hand, so they can differ from dependencies below, which is what
+-- About.xml declares, as packageIds; neither stands in for the other. Empty: Steam says there are
+-- none. Null: not known. Only `pull` reads them, so they are as of its last run, not checked_at.
+alter table mods.log_items add column if not exists required_items bigint[];
+
+-- content_descriptors: the marks for mature content on the item's Steam page, by Steam's numbers:
+--   1 some nudity or sexual content   2 frequent violence or gore   3 adults-only sexual content
+--   4 frequent nudity or sexual content   5 mature content of any kind, on every marked item seen
+-- So 5 alone does not say sexual. Empty: Steam marks nothing. Null: not known. Only `pull` reads them.
+alter table mods.log_items add column if not exists content_descriptors integer[];
+
+-- What the item's About/About.xml says, read by `pull`, which also adds a row for every item on the
+-- Workshop: a row here no longer means a log named the item (log_workshop_ids does). The fields mean
+-- what they mean in mods.versions, whose parser this is a copy of. about_hcontent is the version they
+-- were read from: when it is not hcontent, the item was updated since and is due again.
+-- about_parse is one of mods.versions' words (ok, fallback, missing, not read, too large), or
+-- unreadable (the file broke the parser), or refused (Steam does not serve that version, so the
+-- other fields are an earlier version's, if any).
+alter table mods.log_items add column if not exists package_id text;
+alter table mods.log_items add column if not exists package_id_raw text;
+alter table mods.log_items add column if not exists about_name text;
+alter table mods.log_items add column if not exists about_author text;
+alter table mods.log_items add column if not exists supported_versions text[];
+alter table mods.log_items add column if not exists dependencies text[];
+alter table mods.log_items add column if not exists load_after text[];
+alter table mods.log_items add column if not exists load_before text[];
+alter table mods.log_items add column if not exists about_url text;
+alter table mods.log_items add column if not exists about_source_links text[];
+alter table mods.log_items add column if not exists about_channel_links text[];
+alter table mods.log_items add column if not exists about_parse text;     -- see below
+alter table mods.log_items add column if not exists about_hcontent text;
+alter table mods.log_items add column if not exists about_read_at timestamptz;
+alter table mods.log_items add column if not exists file_count integer;   -- every file in that version
+
 create index if not exists log_items_creator on mods.log_items (creator);
+create index if not exists log_items_package on mods.log_items (package_id);
 
 -- As the rest of the schema: row-level security with no policy, so the API keys read nothing and
 -- the secret key (service_role) and organization members do. Readers are granted separately.
@@ -94,15 +130,19 @@ grant all on mods.log_workshop_ids, mods.log_items to service_role;
 -- SELECT, and a row-level policy, on each table under them; granting readers is a separate step.
 
 -- known_packages: one row per packageId and Workshop id that anything ties together.
--- declared: an About.xml rim-sentinel read from a version of that item names the packageId: the
--- mod's own word. declared_at is the upload time of the newest such version. listed_logs and
+-- declared: an About.xml rim-sentinel or `pull` read from a version of that item names the
+-- packageId: the mod's own word. declared_at is the upload time of the newest such version. listed_logs and
 -- dll_logs: logs that tie the two by each kind of evidence (see log_workshop_ids), with the first
 -- and last upload day among them. A pair can be declared and seen in no log, or the reverse.
 create or replace view mods.known_packages with (security_invoker = on) as
 with declared as (
   select package_id, workshop_id, max(uploaded_at) as declared_at
-  from mods.versions
-  where package_id is not null
+  from (
+    select package_id, workshop_id, uploaded_at from mods.versions where package_id is not null
+    union all
+    select package_id, workshop_id, case when about_hcontent = hcontent then updated_at end
+    from mods.log_items where package_id is not null
+  ) as said
   group by package_id, workshop_id
 ), logged as (
   select package_id, workshop_id,
@@ -124,14 +164,15 @@ from declared d
 full join logged l on l.package_id = d.package_id and l.workshop_id = d.workshop_id;
 
 -- known_items: one row per Workshop item either source knows. source says where the row's Steam
--- facts come from: rim-sentinel (mods.items, current to the hour) when it has the item, else logs
--- (mods.log_items, refreshed about weekly). checked_at is when that source last read Steam.
+-- facts come from: rim-sentinel (mods.items, current to the hour) when it has the item, else
+-- mods.log_items, as logs when a log shows the item (refreshed about weekly) and as workshop when
+-- only `pull` found it. checked_at is when that source last read Steam.
 -- on_steam: Steam served the item when last asked. logs and last_seen: logs whose mod list puts a
 -- mod in the item's folder, and the newest upload day among them; 0 and null for an item no log
 -- shows. tags: the item's Workshop tags, from rim-sentinel (mods.items.tags, compared with Steam
 -- daily) when it has read them, else from log_items; empty when neither has. game_versions: the
 -- versions the mod says it supports, from the About.xml rim-sentinel read of the version Steam
--- serves when there is one, else the version tags.
+-- serves or, for an item it does not have, the one `pull` read of that version; else the version tags.
 -- creator_name: from mods.creators when rim-sentinel has read the account's name, else from log_items.
 -- translation: the item holds only translations. rim-sentinel's verdict from that version's files
 -- when it has one (it catches a translation tagged Mod), else whether Steam's tags include
@@ -139,11 +180,13 @@ full join logged l on l.package_id = d.package_id and l.workshop_id = d.workshop
 -- description, preview_url, subscriptions: from log_items whatever the source, so they are up to about a
 -- week old where checked_at is rim-sentinel's; null until the item is asked about. An item no longer on
 -- Steam keeps the last it had: show them only when on_steam and not banned.
+-- required_items: the Workshop ids its Steam page lists as required, from log_items whatever the source,
+-- as of the last `pull`; empty when Steam says there are none, null when `pull` has not listed the item.
 -- content_descriptors: Steam's marks for mature content, by Steam's numbers: 1 some nudity or sexual
 -- content, 2 frequent violence or gore, 3 adults-only sexual content, 4 frequent nudity or sexual
 -- content, 5 mature content of any kind (on every marked item seen, so alone it does not say sexual).
 -- Empty: Steam marks nothing. Null: not known, which is not the same as clean. From rim-sentinel
--- (mods.items), so null for an item it does not have.
+-- (mods.items) when it has read them, else from log_items as of the last `pull`.
 -- Items another game's (a log's path can name one) are left out.
 create or replace view mods.known_items with (security_invoker = on) as
 with reach as (
@@ -162,12 +205,16 @@ with reach as (
   union all
   select l.workshop_id, 'logs'::text, l.title, l.creator, l.created_at, l.updated_at,
          l.hcontent, l.file_size, l.result = 1, coalesce(l.banned, false),
-         l.source_links, l.channel_links, l.checked_at, null::text[], null::boolean, null::text[], null::integer[]
+         array(select distinct unnest(l.source_links || l.about_source_links)),
+         array(select distinct unnest(l.channel_links || l.about_channel_links)),
+         l.checked_at, case when l.about_hcontent = l.hcontent then l.supported_versions end, null::boolean, null::text[], null::integer[]
   from mods.log_items l
   where not exists (select 1 from mods.items i where i.workshop_id = l.workshop_id)
     and (l.app_id = 294100 or l.app_id is null)
 )
-select s.workshop_id, s.source, s.title, s.creator,
+select s.workshop_id,
+       case when s.source = 'logs' and r.workshop_id is null then 'workshop' else s.source end as source,
+       s.title, s.creator,
        coalesce(c.name, case when t.creator = s.creator then t.creator_name end) as creator_name,
        s.created_at, s.updated_at, s.hcontent, s.file_size, s.on_steam, s.banned, s.source_links, s.channel_links, s.checked_at,
        coalesce(r.logs, 0) as logs, r.last_seen,
@@ -177,7 +224,7 @@ select s.workshop_id, s.source, s.title, s.creator,
        coalesce(s.files_translation,
                 case when cardinality(g.tags) > 0 then 'Translation' = any(g.tags) end) as translation,
        t.description, t.preview_url, t.subscriptions,
-       s.item_marks as content_descriptors
+       coalesce(s.item_marks, t.content_descriptors) as content_descriptors, t.required_items
 from steam s
 left join mods.creators c on c.steamid = s.creator
 left join reach r on r.workshop_id = s.workshop_id

@@ -20,3 +20,8 @@ __pycache__/
 dist/
 
 .DS_Store
+
+# The built Workshop reader
+build/
+reader/bin/
+reader/obj/
