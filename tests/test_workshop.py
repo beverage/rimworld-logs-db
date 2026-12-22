@@ -232,10 +232,14 @@ def test_an_answer_for_an_id_not_asked_about_is_dropped():
     assert [row["workshop_id"] for row in send.calls[0][2]] == [1]
 
 
-def test_a_run_asks_about_the_logs_items_and_rim_sentinels_and_writes_neither_of_its_tables(monkeypatch, capsys):
+def test_a_run_asks_about_every_item_any_table_has_and_writes_none_of_rim_sentinels(monkeypatch, capsys):
     pairs = ds.dataset([part([pair("a.mod", 11, "listed", 3, DAY, DAY), pair("b.mod", 22, "listed", 1, DAY, DAY)])])
     tables = {
-        "log_items": [{"workshop_id": 22, "checked_at": workshop.now_iso()}],
+        "log_items": [
+            {"workshop_id": 22, "checked_at": workshop.now_iso()},
+            {"workshop_id": 44, "checked_at": "2026-01-01T00:00:00+00:00"},
+            {"workshop_id": 55, "checked_at": workshop.now_iso()},
+        ],
         "items": [{"workshop_id": 11}, {"workshop_id": 33}],
     }
     calls, asked = [], []
@@ -260,6 +264,7 @@ def test_a_run_asks_about_the_logs_items_and_rim_sentinels_and_writes_neither_of
     monkeypatch.setattr(workshop.repos, "Net", Net)
     monkeypatch.setattr(workshop.creators, "load", lambda *args, **kwargs: 0)
     assert workshop.load([], 7) == 0
-    assert asked == ["11", "33"]  # 22 was asked about just now
+    # 22 and 55 were asked about just now. 44 is in no log and not in rim-sentinel: `pull` found it.
+    assert asked == ["11", "33", "44"]
     assert {table for method, table in calls if method != "GET"} == {"log_workshop_ids", "log_items"}
-    assert "items=3 due=2 asked=2 found=2" in capsys.readouterr().out
+    assert "items=5 due=3 asked=3 found=3" in capsys.readouterr().out

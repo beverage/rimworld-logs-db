@@ -5,8 +5,9 @@ Two tables, made by sql/mods-from-logs.sql:
 - mods.log_workshop_ids: the bucket's identify/workshop_ids files summed over every part, one row
   per packageId, Workshop id and kind of evidence. Each load replaces the table: rows are sent
   stamped with the load's time, then rows with an older stamp are deleted.
-- mods.log_items: Steam's public record of each Workshop id in it, and of each item rim-sentinel
-  knows, from the keyless GetPublishedFileDetails, 100 items a call. An item checked within
+- mods.log_items: Steam's public record of each Workshop id in it, of each item rim-sentinel knows,
+  and of each item already in the table (`pull` adds the whole Workshop), from the keyless
+  GetPublishedFileDetails, 100 items a call. An item checked within
   `--refresh-after` days is not asked again; the rest are asked about in order of need, ids never
   asked about first, then the longest unchecked, so `--limit` spreads the refresh over days and a
   new mod waits for none of it. The description is kept as Steam gives it, and read for its links;
@@ -244,8 +245,10 @@ def load(yield_to: list[str], refresh_after_days: int, limit: int = 0, dry_run: 
         say(f"  mods.{ITEMS} is not there yet: every item counts as due")
         last = {}
     known = sentinel_ids(send)
-    workshop_ids = sorted(logged | known)
-    say(f"  {len(known - logged)} more Workshop ids only rim-sentinel knows")
+    # An item in the table stays due whatever put it there: `pull`, or a log since removed.
+    workshop_ids = sorted(logged | known | set(last))
+    from_table = len(last.keys() - logged - known)
+    say(f"  {len(known - logged)} more Workshop ids from rim-sentinel, {from_table} more from mods.{ITEMS}")
     todo = due(workshop_ids, last, dt.datetime.now(dt.UTC), refresh_after_days)
     if limit:
         todo = todo[:limit]
