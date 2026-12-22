@@ -139,6 +139,11 @@ full join logged l on l.package_id = d.package_id and l.workshop_id = d.workshop
 -- description, preview_url, subscriptions: from log_items whatever the source, so they are up to about a
 -- week old where checked_at is rim-sentinel's; null until the item is asked about. An item no longer on
 -- Steam keeps the last it had: show them only when on_steam and not banned.
+-- content_descriptors: Steam's marks for mature content, by Steam's numbers: 1 some nudity or sexual
+-- content, 2 frequent violence or gore, 3 adults-only sexual content, 4 frequent nudity or sexual
+-- content, 5 mature content of any kind (on every marked item seen, so alone it does not say sexual).
+-- Empty: Steam marks nothing. Null: not known, which is not the same as clean. From rim-sentinel
+-- (mods.items), so null for an item it does not have.
 -- Items another game's (a log's path can name one) are left out.
 create or replace view mods.known_items with (security_invoker = on) as
 with reach as (
@@ -151,13 +156,13 @@ with reach as (
   select i.workshop_id, 'rim-sentinel'::text as source, i.title, i.creator, i.created_at, i.updated_at,
          i.latest_hcontent as hcontent, v.file_size, i.unavailable_since is null as on_steam, i.banned,
          i.source_links, i.channel_links, i.checked_at, v.supported_versions as about_versions,
-         v.translation as files_translation, i.tags as item_tags
+         v.translation as files_translation, i.tags as item_tags, i.content_descriptors as item_marks
   from mods.items i
   left join mods.versions v on v.workshop_id = i.workshop_id and v.hcontent = i.latest_hcontent
   union all
   select l.workshop_id, 'logs'::text, l.title, l.creator, l.created_at, l.updated_at,
          l.hcontent, l.file_size, l.result = 1, coalesce(l.banned, false),
-         l.source_links, l.channel_links, l.checked_at, null::text[], null::boolean, null::text[]
+         l.source_links, l.channel_links, l.checked_at, null::text[], null::boolean, null::text[], null::integer[]
   from mods.log_items l
   where not exists (select 1 from mods.items i where i.workshop_id = l.workshop_id)
     and (l.app_id = 294100 or l.app_id is null)
@@ -171,7 +176,8 @@ select s.workshop_id, s.source, s.title, s.creator,
                 array(select tag from unnest(g.tags) as tag where tag ~ '^[0-9]+\.[0-9]+$')) as game_versions,
        coalesce(s.files_translation,
                 case when cardinality(g.tags) > 0 then 'Translation' = any(g.tags) end) as translation,
-       t.description, t.preview_url, t.subscriptions
+       t.description, t.preview_url, t.subscriptions,
+       s.item_marks as content_descriptors
 from steam s
 left join mods.creators c on c.steamid = s.creator
 left join reach r on r.workshop_id = s.workshop_id
