@@ -11,6 +11,10 @@ while refused is what gets a client banned.
 The raw host sends no compression, and the full set is larger as text than
 the disk of the machine that builds it. Each log is gzipped as it arrives and
 is never written to disk as plain text.
+
+A failed download goes back in the queue on the next run, up to MAX_PASSES
+runs in all. When nothing at all can be downloaded the fault is not the logs',
+so the run stops, leaves them in the queue and ends with an error.
 """
 
 from __future__ import annotations
@@ -36,6 +40,10 @@ from .settings import RAW_HOST, USER_AGENT
 
 MAX_REFUSALS = 5
 MAX_FAILURES = 4
+FIRST_WAIT = 2.0
+MAX_PASSES = 5
+# This many downloads that failed with no answer about the log end the run, if none before them got one.
+ALL_FAILED = 10
 CHUNK = 1 << 16
 
 
@@ -124,7 +132,7 @@ def fetch_one(row, staging: Path, throttle: Throttle, stop: threading.Event, max
     path = urllib.parse.urlsplit(raw_url).path
     dest = staged_path(staging, week, gist_id)
     part = dest.with_name(dest.name + ".part")
-    status, error, backoff, failures = None, None, 2.0, 0
+    status, error, backoff, failures = None, None, FIRST_WAIT, 0
     while failures < MAX_FAILURES:
         throttle.wait(stop)
         if stop.is_set():
@@ -178,6 +186,27 @@ def drop_if_removed(con: sqlite3.Connection, staged: Path, result: Download, has
     return replace(result, state="removed")
 
 
+def make_staging(staging: Path) -> None:
+    """Create the staging folder. If it is a link, create the folder the link names.
+
+    The link may name a folder in memory, which is gone after a restart.
+    """
+    staging.resolve().mkdir(parents=True, exist_ok=True)
+
+
+def requeue_errors(con: sqlite3.Connection, week: str | None = None, oldest: str | None = None) -> None:
+    """Queue failed downloads again, except those that have had MAX_PASSES runs.
+
+    `week` limits it to one week, `oldest` to that week and later ones.
+    """
+    con.execute(
+        "UPDATE gists SET state = 'pending' WHERE state = 'error' AND attempts < ? AND week = COALESCE(?, week)"
+        " AND week >= ?",
+        (MAX_PASSES, week, oldest or ""),
+    )
+    con.commit()
+
+
 def pending_rows(con: sqlite3.Connection, week: str | None, limit: int) -> list:
     """Logs still to download, newest first: (gist id, raw URL, week, size)."""
     query, params = "SELECT id, raw_url, week, size FROM gists WHERE state = 'pending'", []
@@ -211,22 +240,27 @@ def fetch(
 ) -> int:
     """Download every pending log, or one week's, or the newest `limit`.
 
-    Returns 0 when it ran to the end, 1 when interrupted, and 2 when the raw
-    host kept refusing and the run stopped itself.
+    Returns 0 when it ran to the end, 1 when interrupted, 2 when the raw host
+    kept refusing and the run stopped itself, and 3 when it stopped because no
+    download worked.
     """
     con = open_db(data)
     staging = data / "staging"
     if retry_errors:
         con.execute("UPDATE gists SET state = 'pending' WHERE state = 'error'")
         con.commit()
+    requeue_errors(con, week)
     rows = pending_rows(con, week, limit)
     total = len(rows)
     if not total:
         print("RESULT fetch ok nothing pending")
         return 0
+    make_staging(staging)
 
     throttle, stop = Throttle(rps), threading.Event()
     counts, received, interrupted = Counter(), 0, False
+    failed: list[Download] = []
+    all_failed = False
     started = last_note = time.monotonic()
     removed_hashes = {sha for (sha,) in con.execute("SELECT sha256 FROM removed WHERE sha256 IS NOT NULL")}
     week_of_gist = {row[0]: row[2] for row in rows}
@@ -256,6 +290,13 @@ def fetch(
                     record(con, result)
                     counts[result.state] += 1
                     received += result.bytes or 0
+                    # A body of the wrong length is an answer: that log is at fault, not the machine or the host.
+                    if result.state == "error" and result.bytes is None:
+                        failed.append(result)
+                answered = sum(counts.values()) - counts["too_large"] - len(failed)
+                if len(failed) >= ALL_FAILED and not answered:
+                    all_failed = True
+                    stop.set()
                 top_up()
                 # Committed every time round: an open write would hold up an
                 # index run sharing the database.
@@ -272,12 +313,24 @@ def fetch(
         except KeyboardInterrupt:
             interrupted = True
             stop.set()
+    if all_failed:
+        con.executemany(
+            "UPDATE gists SET state = 'pending', attempts = attempts - 1 WHERE id = ?",
+            [(result.id,) for result in failed],
+        )
+        reason, times = Counter(result.error for result in failed).most_common(1)[0]
+        say(f"  no download worked, so the logs stay in the queue. {times} of {len(failed)} failed with: {reason}")
     con.commit()
 
     elapsed = time.monotonic() - started
     summary = " ".join(f"{state}={count}" for state, count in sorted(counts.items()))
-    outcome = "interrupted" if interrupted else "stopped_refused" if stop.is_set() else "ok"
-    print(f"RESULT fetch {outcome} asked={total} {summary} mb={received / 1e6:.1f} seconds={elapsed:.0f}")
     if interrupted:
-        return 1
-    return 2 if stop.is_set() else 0
+        outcome, code = "interrupted", 1
+    elif all_failed:
+        outcome, code = "failed", 3
+    elif stop.is_set():
+        outcome, code = "stopped_refused", 2
+    else:
+        outcome, code = "ok", 0
+    print(f"RESULT fetch {outcome} asked={total} {summary} mb={received / 1e6:.1f} seconds={elapsed:.0f}")
+    return code

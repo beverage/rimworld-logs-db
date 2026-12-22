@@ -4,9 +4,37 @@ import gzip
 import threading
 import time
 
-from rimworld_logs_db import download
+import pytest
+
+from rimworld_logs_db import cli, download
 
 BODY = b"hello log\n" * 1000
+WEEK = "2026-W47"
+
+
+@pytest.fixture
+def queue(data, con, raw_host, monkeypatch):
+    """A function that lists one log in the index, and scripts the raw host's replies for it."""
+    monkeypatch.setattr(download, "FIRST_WAIT", 0.0)
+
+    def add(name: str, *replies) -> None:
+        raw_host.script[f"/{name}"] = list(replies)
+        con.execute(
+            "INSERT INTO gists (id, created_at, week, size, raw_url, uploader)"
+            " VALUES (?, '2026-11-17T10:00:00Z', ?, ?, ?, 'hugslib')",
+            (name, WEEK, len(BODY), f"http://raw.test/{name}"),
+        )
+        con.commit()
+
+    return add
+
+
+def states(con) -> dict[str, tuple[str, int]]:
+    """Each log's state and how many runs have tried it."""
+    return {row[0]: row[1:] for row in con.execute("SELECT id, state, attempts FROM gists")}
+
+
+OK, BROKEN = (200, {}, BODY), (500, {}, b"")
 
 
 def test_a_refusal_counts_once_per_pause():
@@ -90,3 +118,72 @@ def test_any_other_download_is_kept(data, con):
     fetched = download.Download("6" * 32, "fetched", sha256="f" * 64)
     assert download.drop_if_removed(con, staged, fetched, {"a" * 64}) == fetched
     assert staged.exists()
+
+
+def test_a_staging_link_whose_folder_is_gone_gets_its_folder_back(data, con, queue, tmp_path):
+    # rimpi links staging into memory, and a restart empties it.
+    memory = tmp_path / "memory" / "rimworld-logs-db" / "staging"
+    (data / "staging").symlink_to(memory)
+    queue("one", OK)
+    assert download.fetch(data, rps=1000) == 0
+    assert states(con) == {"one": ("fetched", 1)}
+    assert (memory / WEEK / "one.txt.gz").is_file()
+    assert (data / "staging").is_symlink()
+
+
+def test_a_staging_folder_that_cannot_be_made_ends_the_run_and_keeps_the_queue(data, con, queue, tmp_path, capsys):
+    (tmp_path / "file").write_text("not a folder")
+    (data / "staging").symlink_to(tmp_path / "file" / "staging")
+    queue("one", OK)
+    assert cli.main(["--data", str(data), "fetch"]) == 1
+    assert "error:" in capsys.readouterr().err
+    assert states(con) == {"one": ("pending", 0)}
+
+
+def test_a_failed_download_is_tried_again_by_the_next_run(data, con, queue):
+    queue("good", OK)
+    queue("flaky", *[BROKEN] * download.MAX_FAILURES, OK)
+    assert download.fetch(data, week=WEEK, rps=1000) == 0
+    assert states(con) == {"good": ("fetched", 1), "flaky": ("error", 1)}
+    assert download.fetch(data, week=WEEK, rps=1000) == 0
+    assert states(con)["flaky"] == ("fetched", 2)
+
+
+def test_a_log_that_keeps_failing_is_left_alone_until_asked_for(data, con, queue):
+    queue("bad", BROKEN)
+    for _ in range(download.MAX_PASSES + 2):
+        assert download.fetch(data, rps=1000) == 0
+    assert states(con) == {"bad": ("error", download.MAX_PASSES)}
+    assert download.fetch(data, rps=1000, retry_errors=True) == 0
+    assert states(con) == {"bad": ("error", download.MAX_PASSES + 1)}
+
+
+def test_a_run_where_no_download_works_stops_with_an_error_and_keeps_the_queue(data, con, queue, capsys):
+    for number in range(40):
+        queue(f"log{number}", BROKEN)
+    assert download.fetch(data, rps=1000) == 3
+    out, err = capsys.readouterr()
+    assert "RESULT fetch failed asked=40 error=" in out
+    assert "failed with: HTTP 500" in err
+    assert set(states(con).values()) == {("pending", 0)}
+    # It gave up early: the rest were never recorded.
+    assert con.execute("SELECT COUNT(*) FROM gists WHERE fetched_at IS NULL").fetchone()[0] >= 20
+
+
+def test_logs_of_the_wrong_length_run_out_of_tries_and_do_not_block_the_runs(data, con, queue):
+    for number in range(download.ALL_FAILED + 5):
+        queue(f"log{number}", (200, {}, BODY[:100]))
+    for _ in range(download.MAX_PASSES + 1):
+        assert download.fetch(data, rps=1000) == 0
+    assert set(states(con).values()) == {("error", download.MAX_PASSES)}
+
+
+def test_many_failures_after_a_download_worked_do_not_stop_the_run(data, con, queue):
+    queue("good", OK)
+    con.execute("UPDATE gists SET created_at = '2026-11-18T10:00:00Z'")
+    for number in range(download.ALL_FAILED + 5):
+        queue(f"log{number}", BROKEN)
+    assert download.fetch(data, workers=1, rps=1000) == 0
+    after = states(con)
+    assert after.pop("good") == ("fetched", 1)
+    assert set(after.values()) == {("error", 1)}

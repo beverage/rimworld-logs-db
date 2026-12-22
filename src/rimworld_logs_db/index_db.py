@@ -8,6 +8,8 @@ A gist moves through these states:
 
     pending -> fetched -> packed
     or ends in one of: too_large, gone, error, removed
+
+`error` is a failed download. The next few runs try it again (download.MAX_PASSES).
 """
 
 from __future__ import annotations

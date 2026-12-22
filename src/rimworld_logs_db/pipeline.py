@@ -49,7 +49,8 @@ def run(
     left alone, however often the run is restarted.
 
     Returns 0 when it ran to the end, and otherwise the code of the step that
-    stopped it: 2 means the raw host kept refusing downloads.
+    stopped it: 2 means the raw host kept refusing downloads, 3 that no
+    download worked.
     """
     oldest = week_of(f"{since}T00:00:00Z") if since else None
     env = load_env()
@@ -66,6 +67,8 @@ def run(
     # A part packed and not yet uploaded: by an earlier run that stopped, or by `pack` on its own.
     pushed = bucket.push_parts(con, data, client, bucket_name, keep_local=False)[0]
 
+    # Once, before the first week is chosen: a log that fails in this run waits for the next one.
+    download.requeue_errors(con, oldest=oldest)
     finished = synced = 0
     while not weeks or finished < weeks:
         newest = next_week(con, oldest)

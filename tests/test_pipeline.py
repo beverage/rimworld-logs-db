@@ -1,6 +1,6 @@
 """Choosing which week a run works on next."""
 
-from rimworld_logs_db import cli, pipeline
+from rimworld_logs_db import cli, download, pipeline
 from rimworld_logs_db.common import now_iso, week_of
 
 
@@ -50,3 +50,38 @@ def test_a_part_packed_before_the_run_is_uploaded_and_counted(archive, folder_bu
     assert cli.main(["--data", str(archive.data), "run", "--no-supabase"]) == 0
     assert "RESULT run ok weeks_done=0 parts=1 synced=0" in capsys.readouterr().out
     assert (folder_bucket.root / "logs" / archive.shard).is_file()
+
+
+def test_a_finished_weeks_failed_download_is_tried_once_more_by_each_run(
+    archive, folder_bucket, raw_host, monkeypatch, capsys
+):
+    monkeypatch.setattr(download, "FIRST_WAIT", 0.0)
+    log = archive.make_log(9)
+    # Enough refusals for one run to give up on it, and then the log.
+    raw_host.script["/late"] = [*[(500, {}, b"")] * download.MAX_FAILURES, (200, {}, log)]
+    archive.con.execute(
+        "INSERT INTO gists (id, created_at, week, size, raw_url, uploader, state, attempts)"
+        " VALUES ('late', '2026-09-30T10:00:00Z', ?, ?, 'http://raw.test/late', 'hugslib', 'error', 1)",
+        (archive.week, len(log)),
+    )
+    archive.con.commit()
+    command = ["--data", str(archive.data), "run", "--no-supabase"]
+    assert cli.main(command) == 0
+    assert archive.state("late") == "error"
+    assert cli.main(command) == 0
+    assert archive.state("late") == "packed"
+    assert (folder_bucket.root / "logs" / f"week={archive.week}" / "part-001.parquet").is_file()
+
+
+def test_a_run_ends_with_an_error_when_no_download_works(archive, folder_bucket, raw_host, monkeypatch, capsys):
+    monkeypatch.setattr(download, "FIRST_WAIT", 0.0)
+    for number in range(download.ALL_FAILED):
+        raw_host.script[f"/log{number}"] = [(500, {}, b"")]
+        add(archive.con, f"log{number}", "2026-08-04T10:00:00Z")
+        archive.con.execute(
+            "UPDATE gists SET raw_url = ? WHERE id = ?", (f"http://raw.test/log{number}", f"log{number}")
+        )
+    archive.con.commit()
+    assert cli.main(["--data", str(archive.data), "run", "--no-supabase"]) == 3
+    assert "RESULT run stopped week=2026-W32" in capsys.readouterr().out
+    assert archive.state("log0") == "pending"

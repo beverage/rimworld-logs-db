@@ -98,6 +98,8 @@ A bucket created in R2's EU jurisdiction is served only from the `.eu.` host. Th
 
 **Downloads** go to GitHub's raw file host without a token, at 6 requests a second by default (`--rps`). A 403 or 429 pauses every download for the time the response asks, and five refusals in a row end the run. One week of 2,123 logs took 7 minutes from download to upload.
 
+**Failed downloads** are tried again by later runs, up to five runs in all; `fetch --retry-errors` queues them again after that. When ten downloads fail before the first one works, the cause is the machine, the network or the host, so the run stops, leaves the logs in the queue, prints the commonest error and exits with code 3.
+
 **Listing** is slower than it looks. A list request for this account takes about 10 seconds, and GitHub's secondary rate limit allows about 90 seconds of request time a minute, so pages are read one at a time. Two years is about 2,450 pages. The listing and a `run` can work at the same time: both go newest first, and the listing stays ahead.
 
 ## What stays on disk
@@ -105,7 +107,7 @@ A bucket created in R2's EU jurisdiction is served only from the `.eu.` host. Th
 Everything local lives in one data folder, `~/.local/share/rimworld-logs-db` unless `--data` or `RIMWORLD_LOGS_DB_DATA` says otherwise.
 
 - `index.sqlite` is the working state: every gist, how far it has got, and the dictionary that gives each Harmony patch its number. `run` copies it to `state/index.sqlite` in the bucket every eight weeks and when it finishes.
-- `staging/`, `shards/`, `modlists/` and `patches/` hold one week while it is being processed. After the upload is checked against the file sizes, they are deleted.
+- `staging/`, `shards/`, `modlists/` and `patches/` hold one week while it is being processed. After the upload is checked against the file sizes, they are deleted. `staging/` can be a link to another folder, and on rimpi it links into `/dev/shm`, which is memory and is emptied by a restart. `fetch` creates the folder it links to when that is missing.
 
 A log is compressed as it arrives and is never written to disk as plain text.
 
