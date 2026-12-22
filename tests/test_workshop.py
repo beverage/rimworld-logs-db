@@ -138,13 +138,14 @@ def detail(workshop_id, **fields):
         "time_updated": 1760000000,
         "banned": 0,
         "subscriptions": 999,
+        "preview_url": "https://images.steamusercontent.com/ugc/1/ABC/",
         "tags": [{"tag": "Mod"}, {"tag": "1.7"}, {"tag": "1.6"}],
     }
     base.update(fields)
     return base
 
 
-def test_a_public_item_keeps_its_facts_and_links_but_not_its_description_or_subscribers():
+def test_a_public_item_keeps_its_facts_and_what_its_page_shows():
     row = workshop.item_row(detail(42), STAMP)
     assert row == {
         "workshop_id": 42,
@@ -160,8 +161,26 @@ def test_a_public_item_keeps_its_facts_and_links_but_not_its_description_or_subs
         "source_links": ["https://github.com/owner/mod"],
         "channel_links": ["https://discord.gg/abc"],
         "tags": ["Mod", "1.7", "1.6"],
+        "description": "Source: https://github.com/owner/mod/tree/main and https://discord.gg/abc",
+        "preview_url": "https://images.steamusercontent.com/ugc/1/ABC/",
+        "subscriptions": 999,
         "checked_at": STAMP,
     }
+
+
+def test_an_item_without_a_description_picture_or_subscribers_still_sends_every_column():
+    bare = detail(42)
+    for key in ("description", "preview_url", "subscriptions"):
+        del bare[key]
+    row = workshop.item_row(bare, STAMP)
+    assert (row["description"], row["preview_url"], row["subscriptions"]) == ("", None, 0)
+    assert row.keys() == workshop.item_row(detail(42), STAMP).keys()
+    assert workshop.item_row(detail(42, preview_url=""), STAMP)["preview_url"] is None
+
+
+def test_a_description_loses_only_what_postgres_refuses():
+    text = "[b]Bold[/b]\0 caf\u00e9 \ud83d\r\n<script>"
+    assert workshop.item_row(detail(42, description=text), STAMP)["description"] == "[b]Bold[/b] caf\u00e9 \r\n<script>"
 
 
 def test_tags_keep_steams_order_once_each_and_skip_what_is_not_a_tag():
@@ -209,3 +228,36 @@ def test_an_answer_for_an_id_not_asked_about_is_dropped():
     counts = {"asked": 0, "found": 0, "gone": 0, "no_answer": 0}
     workshop.fill_items(send, lambda ids: [detail(1), detail(99)], [1], lambda: None, counts)
     assert [row["workshop_id"] for row in send.calls[0][2]] == [1]
+
+
+def test_a_run_asks_about_the_logs_items_and_rim_sentinels_and_writes_neither_of_its_tables(monkeypatch, capsys):
+    pairs = ds.dataset([part([pair("a.mod", 11, "listed", 3, DAY, DAY), pair("b.mod", 22, "listed", 1, DAY, DAY)])])
+    tables = {
+        "log_items": [{"workshop_id": 22, "checked_at": workshop.now_iso()}],
+        "items": [{"workshop_id": 11}, {"workshop_id": 33}],
+    }
+    calls, asked = [], []
+
+    def request(env, method, path, body=None, prefer=None, schema=None):
+        table = path.removeprefix("/rest/v1/").split("?")[0]
+        calls.append((method, table))
+        return json.dumps(tables[table]).encode() if method == "GET" else b"[]"
+
+    class Net:
+        def __init__(self, *args):
+            pass
+
+        def steam(self, ids):
+            asked.extend(ids)
+            return [detail(int(i)) for i in ids]
+
+    monkeypatch.setattr(workshop, "load_env", dict)
+    monkeypatch.setattr(workshop, "pairs_dataset", lambda env: pairs)
+    monkeypatch.setattr(workshop.identify, "yielding", lambda units: lambda: None)
+    monkeypatch.setattr(workshop.supabase, "request", request)
+    monkeypatch.setattr(workshop.repos, "Net", Net)
+    monkeypatch.setattr(workshop.creators, "load", lambda *args, **kwargs: 0)
+    assert workshop.load([], 7) == 0
+    assert asked == ["11", "33"]  # 22 was asked about just now
+    assert {table for method, table in calls if method != "GET"} == {"log_workshop_ids", "log_items"}
+    assert "items=3 due=2 asked=2 found=2" in capsys.readouterr().out

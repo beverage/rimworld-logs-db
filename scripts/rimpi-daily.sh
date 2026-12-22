@@ -4,8 +4,8 @@
 # 3. run: upload any packed part, archive any finished week still waiting, back up the index.
 # 4. Sync the open week's logs to Supabase.
 # 5. Read Workshop ids and DLLs off the parts not yet read (identify).
-# 6. Load the Workshop id pairs into Supabase's mods schema, and refresh Steam's record of up to 1,500
-#    items, new ones first, then name the creators due, about weekly each (workshop).
+# 6. Load the Workshop id pairs into Supabase's mods schema, and refresh Steam's record of up to 6,000
+#    items, new ones first, each about weekly, then name the creators due, also weekly (workshop).
 # Installed on rimpi as ~/.local/share/rimworld-logs-db/jobs/daily.sh, run by rimworld-logs-db-daily.timer.
 set -euo pipefail
 data="$HOME/.local/share/rimworld-logs-db"
@@ -39,5 +39,5 @@ say "sync the open week to Supabase"
 say "read Workshop ids and DLLs off the new parts"
 "$bin" identify --yield-to rim-sentinel.service
 say "load the Workshop id pairs and refresh Steam's record of their items"
-"$bin" workshop --yield-to rim-sentinel.service --limit 1500
+"$bin" workshop --yield-to rim-sentinel.service --limit 6000
 say done

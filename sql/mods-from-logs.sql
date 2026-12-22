@@ -31,9 +31,10 @@ create table if not exists mods.log_workshop_ids (
 
 create index if not exists log_workshop_ids_workshop_id on mods.log_workshop_ids (workshop_id);
 
--- log_items: Steam's public record of each Workshop id in log_workshop_ids, from Steam's keyless
--- GetPublishedFileDetails. The same facts mods.items holds for rim-sentinel's items, read the same
--- way, for items rim-sentinel may never have seen. No subscriber counts.
+-- log_items: Steam's public record of each Workshop id in log_workshop_ids and of each item in
+-- mods.items, from Steam's keyless GetPublishedFileDetails. The same facts mods.items holds for
+-- rim-sentinel's items, read the same way, for items rim-sentinel may never have seen, and for all of
+-- them the description, preview picture and subscriber count, which only this table keeps.
 --
 -- result is Steam's answer when checked_at: 1 the item is public; 9 Steam returns no record anyone
 -- may see (deleted, private and friends-only items all answer so). Any other answer writes nothing.
@@ -67,6 +68,17 @@ alter table mods.log_items add column if not exists tags text[] not null default
 -- in mods.creators, which this project does not write.
 alter table mods.log_items add column if not exists creator_name text;
 alter table mods.log_items add column if not exists name_checked_at timestamptz;
+
+-- What a page about the mod shows, as Steam gave it when checked_at. Null: not asked since these columns
+-- came. An item Steam stops answering for keeps the last it had, so a reader checks result first.
+-- description: the Steam page's text, whole, in Steam's own markup ([b], [url=...]). Its author wrote it:
+-- escape it and check its links before showing it. Empty when the page has none.
+-- preview_url: the address of the item's main picture on Steam's servers, a PNG, JPEG or GIF; null too
+-- when it has none. Steam sends a smaller copy for ?imw=268&imh=268&ima=fit&impolicy=Letterbox after it.
+-- subscriptions: how many accounts subscribe to it now, not how many ever did.
+alter table mods.log_items add column if not exists description text;
+alter table mods.log_items add column if not exists preview_url text;
+alter table mods.log_items add column if not exists subscriptions integer;
 
 create index if not exists log_items_creator on mods.log_items (creator);
 
@@ -113,7 +125,7 @@ full join logged l on l.package_id = d.package_id and l.workshop_id = d.workshop
 
 -- known_items: one row per Workshop item either source knows. source says where the row's Steam
 -- facts come from: rim-sentinel (mods.items, current to the hour) when it has the item, else logs
--- (mods.log_items, refreshed about monthly). checked_at is when that source last read Steam.
+-- (mods.log_items, refreshed about weekly). checked_at is when that source last read Steam.
 -- on_steam: Steam served the item when last asked. logs and last_seen: logs whose mod list puts a
 -- mod in the item's folder, and the newest upload day among them; 0 and null for an item no log
 -- shows. tags: the item's Workshop tags, from rim-sentinel (mods.items.tags, compared with Steam
@@ -124,6 +136,9 @@ full join logged l on l.package_id = d.package_id and l.workshop_id = d.workshop
 -- translation: the item holds only translations. rim-sentinel's verdict from that version's files
 -- when it has one (it catches a translation tagged Mod), else whether Steam's tags include
 -- Translation; null when neither has said.
+-- description, preview_url, subscriptions: from log_items whatever the source, so they are up to about a
+-- week old where checked_at is rim-sentinel's; null until the item is asked about. An item no longer on
+-- Steam keeps the last it had: show them only when on_steam and not banned.
 -- Items another game's (a log's path can name one) are left out.
 create or replace view mods.known_items with (security_invoker = on) as
 with reach as (
@@ -155,7 +170,8 @@ select s.workshop_id, s.source, s.title, s.creator,
        coalesce(nullif(s.about_versions, '{}'),
                 array(select tag from unnest(g.tags) as tag where tag ~ '^[0-9]+\.[0-9]+$')) as game_versions,
        coalesce(s.files_translation,
-                case when cardinality(g.tags) > 0 then 'Translation' = any(g.tags) end) as translation
+                case when cardinality(g.tags) > 0 then 'Translation' = any(g.tags) end) as translation,
+       t.description, t.preview_url, t.subscriptions
 from steam s
 left join mods.creators c on c.steamid = s.creator
 left join reach r on r.workshop_id = s.workshop_id

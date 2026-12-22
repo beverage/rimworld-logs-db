@@ -5,19 +5,21 @@ Two tables, made by sql/mods-from-logs.sql:
 - mods.log_workshop_ids: the bucket's identify/workshop_ids files summed over every part, one row
   per packageId, Workshop id and kind of evidence. Each load replaces the table: rows are sent
   stamped with the load's time, then rows with an older stamp are deleted.
-- mods.log_items: Steam's public record of each Workshop id in it, from the keyless
-  GetPublishedFileDetails, 100 items a call. An item checked within `--refresh-after` days is not
-  asked again; the rest are asked about in order of need, ids never asked about first, then the
-  longest unchecked, so `--limit` spreads the refresh over days and a new mod waits for none of
-  it. The description is read for its links and not kept; the tags are kept whole, since authors
-  tag the game versions a mod supports there. The record names the item's creator only by Steam
-  id; creators.py then adds the account's name, which needs a Steam key.
+- mods.log_items: Steam's public record of each Workshop id in it, and of each item rim-sentinel
+  knows, from the keyless GetPublishedFileDetails, 100 items a call. An item checked within
+  `--refresh-after` days is not asked again; the rest are asked about in order of need, ids never
+  asked about first, then the longest unchecked, so `--limit` spreads the refresh over days and a
+  new mod waits for none of it. The description is kept as Steam gives it, and read for its links;
+  the tags are kept whole, since authors tag the game versions a mod supports there. The record
+  names the item's creator only by Steam id; creators.py then adds the account's name, which needs
+  a Steam key.
 
 Rows are refreshed, never removed for age: a log_items row stays when Steam stops serving its
 item, and a pair leaves log_workshop_ids only when no log in the archive shows it any more.
 
 Neither goes into mods.items, rim-sentinel's table, because rim-sentinel reads that one back and
-acts on what it finds (the SQL file says how). This step writes no table of rim-sentinel's.
+acts on what it finds (the SQL file says how). This step reads the ids there and writes no table
+of rim-sentinel's.
 """
 
 from __future__ import annotations
@@ -37,6 +39,7 @@ from .settings import load_env, steam_key
 SCHEMA = "mods"
 PAIRS = "log_workshop_ids"
 ITEMS = "log_items"
+SENTINEL = "items"  # rim-sentinel's table: read here, never written
 BATCH = 1000
 PAGE = 1000
 FOUND = 1
@@ -94,17 +97,25 @@ def push_pairs(send: Send, rows: list[dict], stamp: str) -> int:
     return len(json.loads(send("DELETE", f"/rest/v1/{PAIRS}?{query}", None, "return=representation") or b"[]"))
 
 
-def checked(send: Send) -> dict[int, str]:
-    """When each item in log_items was last asked about, by Workshop id."""
-    out: dict[int, str] = {}
+def read_all(send: Send, table: str, columns: str) -> list[dict]:
+    """These columns of every row of a table keyed by workshop_id, a page at a time."""
+    out: list[dict] = []
     while True:
-        query = urllib.parse.urlencode(
-            {"select": "workshop_id,checked_at", "order": "workshop_id", "limit": PAGE, "offset": len(out)}
-        )
-        page = json.loads(send("GET", f"/rest/v1/{ITEMS}?{query}") or b"[]")
-        out.update({int(row["workshop_id"]): row["checked_at"] for row in page})
+        query = urllib.parse.urlencode({"select": columns, "order": "workshop_id", "limit": PAGE, "offset": len(out)})
+        page = json.loads(send("GET", f"/rest/v1/{table}?{query}") or b"[]")
+        out.extend(page)
         if len(page) < PAGE:
             return out
+
+
+def checked(send: Send) -> dict[int, str]:
+    """When each item in log_items was last asked about, by Workshop id."""
+    return {int(row["workshop_id"]): row["checked_at"] for row in read_all(send, ITEMS, "workshop_id,checked_at")}
+
+
+def sentinel_ids(send: Send) -> set[int]:
+    """The Workshop ids rim-sentinel knows. Some are in no log."""
+    return {int(row["workshop_id"]) for row in read_all(send, SENTINEL, "workshop_id")}
 
 
 def due(workshop_ids: list[int], last: dict[int, str], now: dt.datetime, refresh_after_days: int) -> list[int]:
@@ -144,7 +155,8 @@ def item_row(detail: dict, stamp: str) -> dict | None:
         return {"workshop_id": workshop_id, "result": GONE, "checked_at": stamp}
     if result != FOUND:
         return None
-    found = links.extract(detail.get("description") or "")
+    description = creators.storable(detail.get("description") or "")
+    found = links.extract(description)
     hcontent = str(detail.get("hcontent_file") or "")
     return {
         "workshop_id": workshop_id,
@@ -160,6 +172,9 @@ def item_row(detail: dict, stamp: str) -> dict | None:
         "source_links": found["source"],
         "channel_links": found["channel"],
         "tags": tags(detail),
+        "description": description,
+        "preview_url": detail.get("preview_url") or None,
+        "subscriptions": int(detail.get("subscriptions") or 0),
         "checked_at": stamp,
     }
 
@@ -205,9 +220,9 @@ def load(yield_to: list[str], refresh_after_days: int, limit: int = 0, dry_run: 
     pa.set_cpu_count(1)
     stamp = now_iso()
     rows = pair_rows(pairs_dataset(env), stamp)
-    workshop_ids = sorted({row["workshop_id"] for row in rows})
+    logged = {row["workshop_id"] for row in rows}
     packages = len({row["package_id"] for row in rows})
-    say(f"  {len(rows)} pairs: {packages} packageIds, {len(workshop_ids)} Workshop ids")
+    say(f"  {len(rows)} pairs: {packages} packageIds, {len(logged)} Workshop ids")
 
     def send(method: str, path: str, body=None, prefer: str | None = None) -> bytes:
         return supabase.request(env, method, path, body, prefer, schema=SCHEMA)
@@ -219,6 +234,9 @@ def load(yield_to: list[str], refresh_after_days: int, limit: int = 0, dry_run: 
             raise
         say(f"  mods.{ITEMS} is not there yet: every item counts as due")
         last = {}
+    known = sentinel_ids(send)
+    workshop_ids = sorted(logged | known)
+    say(f"  {len(known - logged)} more Workshop ids only rim-sentinel knows")
     todo = due(workshop_ids, last, dt.datetime.now(dt.UTC), refresh_after_days)
     if limit:
         todo = todo[:limit]

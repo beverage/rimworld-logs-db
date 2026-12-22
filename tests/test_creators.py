@@ -252,6 +252,7 @@ def test_workshop_names_the_creators_after_the_items_unless_steam_stopped(monkey
     monkeypatch.setattr(workshop, "pairs_dataset", lambda env: None)
     monkeypatch.setattr(workshop, "pair_rows", lambda dataset, stamp: [row])
     monkeypatch.setattr(workshop, "checked", lambda send: {})
+    monkeypatch.setattr(workshop, "sentinel_ids", lambda send: set())
     monkeypatch.setattr(workshop, "push_pairs", lambda send, rows, stamp: 0)
     monkeypatch.setattr(workshop, "fill_items", fill_items)
     monkeypatch.setattr(workshop.creators, "load", lambda send, key, wait: ran.append(key) or 0)

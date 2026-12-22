@@ -170,7 +170,7 @@ def build_parser() -> argparse.ArgumentParser:
         metavar="UNIT",
         help="wait while this systemd user unit runs; may be given more than once",
     )
-    items.add_argument("--refresh-after", type=int, default=30, help="days before Steam is asked about an item again")
+    items.add_argument("--refresh-after", type=int, default=7, help="days before Steam is asked about an item again")
     items.add_argument(
         "--limit", type=int, default=0, help="ask Steam about at most this many items, the most in need first"
     )
