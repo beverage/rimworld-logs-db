@@ -44,7 +44,6 @@ ITEMS = "log_items"
 LISTED = ("required_items", "content_descriptors")
 SENTINEL = "items"  # rim-sentinel's table: read here, never written
 BATCH = 1000
-PAGE = 1000
 FOUND = 1
 # Steam's answer for an item with no record anyone may see: deleted, private and friends-only alike.
 GONE = 9
@@ -100,25 +99,15 @@ def push_pairs(send: Send, rows: list[dict], stamp: str) -> int:
     return len(json.loads(send("DELETE", f"/rest/v1/{PAIRS}?{query}", None, "return=representation") or b"[]"))
 
 
-def read_all(send: Send, table: str, columns: str) -> list[dict]:
-    """These columns of every row of a table keyed by workshop_id, a page at a time."""
-    out: list[dict] = []
-    while True:
-        query = urllib.parse.urlencode({"select": columns, "order": "workshop_id", "limit": PAGE, "offset": len(out)})
-        page = json.loads(send("GET", f"/rest/v1/{table}?{query}") or b"[]")
-        out.extend(page)
-        if len(page) < PAGE:
-            return out
-
-
 def checked(send: Send) -> dict[int, str]:
     """When each item in log_items was last asked about, by Workshop id."""
-    return {int(row["workshop_id"]): row["checked_at"] for row in read_all(send, ITEMS, "workshop_id,checked_at")}
+    rows = supabase.read_items(send, ITEMS, "workshop_id,checked_at")
+    return {int(row["workshop_id"]): row["checked_at"] for row in rows}
 
 
 def sentinel_ids(send: Send) -> set[int]:
     """The Workshop ids rim-sentinel knows. Some are in no log."""
-    return {int(row["workshop_id"]) for row in read_all(send, SENTINEL, "workshop_id")}
+    return {int(row["workshop_id"]) for row in supabase.read_items(send, SENTINEL, "workshop_id")}
 
 
 def due(workshop_ids: list[int], last: dict[int, str], now: dt.datetime, refresh_after_days: int) -> list[int]:

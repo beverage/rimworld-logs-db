@@ -339,25 +339,16 @@ def read_items(
 
 def due(send: Send) -> list[tuple[int, str]]:
     """The items whose current version was not read yet, those never read at all first."""
-    out, offset = [], 0
-    while True:
-        query = urllib.parse.urlencode(
-            {
-                "select": "workshop_id,hcontent,about_hcontent",
-                "result": f"eq.{workshop.FOUND}",
-                "app_id": f"eq.{APP}",
-                "banned": "is.false",
-                "hcontent": "not.is.null",
-                "order": "workshop_id",
-                "limit": workshop.PAGE,
-                "offset": offset,
-            }
-        )
-        page = json.loads(send("GET", f"/rest/v1/{workshop.ITEMS}?{query}") or b"[]")
-        out += [row for row in page if row["about_hcontent"] != row["hcontent"]]
-        offset += len(page)
-        if len(page) < workshop.PAGE:
-            break
+    rows = supabase.read_items(
+        send,
+        workshop.ITEMS,
+        "workshop_id,hcontent,about_hcontent",
+        result=f"eq.{workshop.FOUND}",
+        app_id=f"eq.{APP}",
+        banned="is.false",
+        hcontent="not.is.null",
+    )
+    out = [row for row in rows if row["about_hcontent"] != row["hcontent"]]
     out.sort(key=lambda row: (row["about_hcontent"] is not None, row["workshop_id"]))
     return [(int(row["workshop_id"]), row["hcontent"]) for row in out]
 

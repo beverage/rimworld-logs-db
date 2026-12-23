@@ -16,8 +16,6 @@ reads nor writes that table; mods.known_items prefers it and falls back to the n
 from __future__ import annotations
 
 import datetime as dt
-import json
-import urllib.parse
 from collections.abc import Callable
 
 from . import steamapi, supabase
@@ -30,7 +28,6 @@ MAX_AGE_DAYS = 7
 HOLLOW = 10
 ITEMS = "log_items"
 BATCH = 1000
-PAGE = 1000
 
 Send = Callable[..., bytes]
 
@@ -55,21 +52,8 @@ def names(key: str, steamids: list[str]) -> dict[str, str]:
 def read_items(send: Send, steamids: list[str] | None = None) -> list[dict]:
     """The log_items rows of these creators, or of every creator, with the columns this step needs."""
     creators = "not.is.null" if steamids is None else f"in.({','.join(steamids)})"
-    out: list[dict] = []
-    while True:
-        query = urllib.parse.urlencode(
-            {
-                "select": "workshop_id,result,checked_at,creator,name_checked_at",
-                "creator": creators,
-                "order": "workshop_id",
-                "limit": PAGE,
-                "offset": len(out),
-            }
-        )
-        page = json.loads(send("GET", f"/rest/v1/{ITEMS}?{query}") or b"[]")
-        out.extend(page)
-        if len(page) < PAGE:
-            return out
+    columns = "workshop_id,result,checked_at,creator,name_checked_at"
+    return supabase.read_items(send, ITEMS, columns, creator=creators)
 
 
 def due(items: list[dict], now: dt.datetime) -> list[str]:

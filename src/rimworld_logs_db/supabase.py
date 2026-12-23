@@ -24,7 +24,9 @@ import json
 import re
 import sqlite3
 import urllib.error
+import urllib.parse
 import urllib.request
+from collections.abc import Callable
 from pathlib import Path
 
 from .common import ConfigError, UploadError
@@ -78,6 +80,21 @@ def request(
                 f" apply {SCHEMA_FILES.get(schema, 'its schema file')} in the project's SQL editor"
             ) from exc
         raise UploadError(f"Supabase answered HTTP {exc.code}: {detail}") from exc
+
+
+def read_items(send: Callable[..., bytes], table: str, columns: str, **filters: str) -> list[dict]:
+    """These columns, workshop_id among them, of every row the filters keep in a table with one row
+    per workshop_id, a page at a time. Each page starts after the last id read: with an offset the
+    server reads every earlier row again, and the last pages of a large table run into its limit on
+    a statement's time."""
+    out: list[dict] = []
+    query = {"select": columns, **filters, "order": "workshop_id", "limit": PAGE}
+    while True:
+        page = json.loads(send("GET", f"/rest/v1/{table}?{urllib.parse.urlencode(query)}") or b"[]")
+        out.extend(page)
+        if len(page) < PAGE:
+            return out
+        query["workshop_id"] = f"gt.{page[-1]['workshop_id']}"
 
 
 def database_mb(env: dict[str, str]) -> float:

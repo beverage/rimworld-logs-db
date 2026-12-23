@@ -8,7 +8,7 @@ import urllib.error
 import pytest
 from test_workshop import Recorder
 
-from rimworld_logs_db import creators, settings, steamapi, workshop
+from rimworld_logs_db import creators, settings, steamapi, supabase, workshop
 from rimworld_logs_db.common import ConfigError, GiveUp
 
 NOW = dt.datetime(2026, 12, 21, 12, tzinfo=dt.UTC)
@@ -106,10 +106,11 @@ def test_accounts_go_a_hundred_a_call_and_rows_in_batches_that_share_their_keys(
 
 
 def test_every_page_of_items_is_read():
-    send = Recorder(pages=[[item(n, "A") for n in range(creators.PAGE)], [item(-1, "A")]])
-    assert len(creators.read_items(send)) == creators.PAGE + 1
+    send = Recorder(pages=[[item(n, "A") for n in range(supabase.PAGE)], [item(5000, "A")]])
+    assert len(creators.read_items(send)) == supabase.PAGE + 1
     assert "creator=not.is.null" in send.calls[0][1]
-    assert "offset=1000" in send.calls[1][1]
+    assert "creator=not.is.null" in send.calls[1][1]
+    assert "workshop_id=gt.999" in send.calls[1][1]
 
 
 class Steam:

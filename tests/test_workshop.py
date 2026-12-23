@@ -7,7 +7,7 @@ import pyarrow as pa
 import pyarrow.dataset as ds
 import pytest
 
-from rimworld_logs_db import identify, workshop
+from rimworld_logs_db import identify, supabase, workshop
 from rimworld_logs_db.common import ConfigError
 
 STAMP = "2026-12-18T12:00:00Z"
@@ -116,12 +116,14 @@ def test_new_ids_come_first_then_the_longest_unchecked():
 
 def test_checked_reads_every_page():
     pages = [
-        [{"workshop_id": n, "checked_at": STAMP} for n in range(workshop.PAGE)],
-        [{"workshop_id": -1, "checked_at": STAMP}],
+        [{"workshop_id": n, "checked_at": STAMP} for n in range(supabase.PAGE)],
+        [{"workshop_id": 5000, "checked_at": STAMP}],
     ]
     send = Recorder(pages=pages)
-    assert len(workshop.checked(send)) == workshop.PAGE + 1
-    assert "offset=1000" in send.calls[1][1]
+    assert len(workshop.checked(send)) == supabase.PAGE + 1
+    # A page starts after the last id of the one before it.
+    assert "workshop_id=gt" not in send.calls[0][1]
+    assert "workshop_id=gt.999" in send.calls[1][1]
 
 
 def detail(workshop_id, **fields):
