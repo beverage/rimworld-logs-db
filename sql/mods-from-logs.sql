@@ -116,7 +116,12 @@ alter table mods.log_items add column if not exists about_read_at timestamptz;
 alter table mods.log_items add column if not exists file_count integer;   -- every file in that version
 
 create index if not exists log_items_creator on mods.log_items (creator);
-create index if not exists log_items_package on mods.log_items (package_id);
+-- All that known_packages reads of this table, so it need not open the table itself.
+create index if not exists log_items_declared on mods.log_items (package_id, workshop_id)
+  include (hcontent, about_hcontent, updated_at) where package_id is not null;
+drop index if exists mods.log_items_package;  -- the one above does its work
+-- RimWorld's items, by the same test known_items makes, so counting them need not open the table.
+create index if not exists log_items_rimworld on mods.log_items (workshop_id) where app_id = 294100 or app_id is null;
 
 -- As the rest of the schema: row-level security with no policy, so the API keys read nothing and
 -- the secret key (service_role) and organization members do. Readers are granted separately.
@@ -128,6 +133,17 @@ grant all on mods.log_workshop_ids, mods.log_items to service_role;
 -- The views a reader starts from: each merges rim-sentinel's tables and these, and says which one a
 -- row came from. They read with the reader's own rights (security_invoker), so a reader needs
 -- SELECT, and a row-level policy, on each table under them; granting readers is a separate step.
+--
+-- The server has little memory and stops a statement after about 8 seconds, so both are written for a
+-- reader's filter, order and limit to reach the tables' own indexes. Each of these stopped that, and a
+-- lookup of one mod then read whole tables: WITH, which plans the view apart from the query around it;
+-- WHERE inside a branch of UNION ALL, which does the same to the branch; one column listed twice in a
+-- branch, which loses its order; and a join the server may run by reading a whole table for a few rows,
+-- which "offset 0" prevents. After a change, look at EXPLAIN for one id and for one page.
+-- Read a whole view a page at a time from the last row read, not by offset, which reads every earlier row
+-- again. known_items: workshop_id=gt.<id>&order=workshop_id. known_packages can have several rows for one
+-- item, and a page can end between them, so it takes both columns, with <id> and <package> the last read:
+-- workshop_id=gte.<id>&or=(workshop_id.gt.<id>,package_id.gt.<package>)&order=workshop_id,package_id
 
 -- known_packages: one row per packageId and Workshop id that anything ties together.
 -- declared: an About.xml rim-sentinel or `pull` read from a version of that item names the
@@ -135,33 +151,27 @@ grant all on mods.log_workshop_ids, mods.log_items to service_role;
 -- dll_logs: logs that tie the two by each kind of evidence (see log_workshop_ids), with the first
 -- and last upload day among them. A pair can be declared and seen in no log, or the reverse.
 create or replace view mods.known_packages with (security_invoker = on) as
-with declared as (
-  select package_id, workshop_id, max(uploaded_at) as declared_at
-  from (
-    select package_id, workshop_id, uploaded_at from mods.versions where package_id is not null
-    union all
-    select package_id, workshop_id, case when about_hcontent = hcontent then updated_at end
-    from mods.log_items where package_id is not null
-  ) as said
-  group by package_id, workshop_id
-), logged as (
-  select package_id, workshop_id,
-         sum(logs) filter (where evidence = 'listed') as listed_logs,
-         sum(logs) filter (where evidence = 'dll') as dll_logs,
-         min(first_seen) as first_seen, max(last_seen) as last_seen
+select package_id, workshop_id,
+       bool_or(declared) as declared,
+       max(declared_at) as declared_at,
+       coalesce(sum(listed), 0) as listed_logs,
+       coalesce(sum(dll), 0) as dll_logs,
+       min(first_seen) as first_seen, max(last_seen) as last_seen
+from (
+  select package_id, workshop_id, true as declared, uploaded_at as declared_at,
+         null::integer as listed, null::integer as dll, null::date as first_seen, null::date as last_seen
+  from mods.versions
+  union all
+  select package_id, workshop_id, true, case when about_hcontent = hcontent then updated_at end,
+         null, null, null, null
+  from mods.log_items
+  union all
+  select package_id, workshop_id, false, null,
+         case evidence when 'listed' then logs end, case evidence when 'dll' then logs end, first_seen, last_seen
   from mods.log_workshop_ids
-  group by package_id, workshop_id
-)
-select coalesce(d.package_id, l.package_id) as package_id,
-       coalesce(d.workshop_id, l.workshop_id) as workshop_id,
-       d.workshop_id is not null as declared,
-       d.declared_at,
-       coalesce(l.listed_logs, 0) as listed_logs,
-       coalesce(l.dll_logs, 0) as dll_logs,
-       l.first_seen,
-       l.last_seen
-from declared d
-full join logged l on l.package_id = d.package_id and l.workshop_id = d.workshop_id;
+) as said
+where package_id is not null
+group by package_id, workshop_id;
 
 -- known_items: one row per Workshop item either source knows. source says where the row's Steam
 -- facts come from: rim-sentinel (mods.items, current to the hour) when it has the item, else
@@ -189,47 +199,65 @@ full join logged l on l.package_id = d.package_id and l.workshop_id = d.workshop
 -- (mods.items) when it has read them, else from log_items as of the last `pull`.
 -- Items another game's (a log's path can name one) are left out.
 create or replace view mods.known_items with (security_invoker = on) as
-with reach as (
-  select workshop_id,
-         sum(logs) filter (where evidence = 'listed') as logs,
-         max(last_seen) filter (where evidence = 'listed') as last_seen
-  from mods.log_workshop_ids
-  group by workshop_id
-), steam as (
-  select i.workshop_id, 'rim-sentinel'::text as source, i.title, i.creator, i.created_at, i.updated_at,
-         i.latest_hcontent as hcontent, v.file_size, i.unavailable_since is null as on_steam, i.banned,
-         i.source_links, i.channel_links, i.checked_at, v.supported_versions as about_versions,
-         v.translation as files_translation, i.tags as item_tags, i.content_descriptors as item_marks
-  from mods.items i
-  left join mods.versions v on v.workshop_id = i.workshop_id and v.hcontent = i.latest_hcontent
-  union all
-  select l.workshop_id, 'logs'::text, l.title, l.creator, l.created_at, l.updated_at,
-         l.hcontent, l.file_size, l.result = 1, coalesce(l.banned, false),
-         array(select distinct unnest(l.source_links || l.about_source_links)),
-         array(select distinct unnest(l.channel_links || l.about_channel_links)),
-         l.checked_at, case when l.about_hcontent = l.hcontent then l.supported_versions end, null::boolean, null::text[], null::integer[]
-  from mods.log_items l
-  where not exists (select 1 from mods.items i where i.workshop_id = l.workshop_id)
-    and (l.app_id = 294100 or l.app_id is null)
-)
 select s.workshop_id,
-       case when s.source = 'logs' and r.workshop_id is null then 'workshop' else s.source end as source,
+       case when s.sentinel then 'rim-sentinel' when r.logged then 'logs' else 'workshop' end as source,
        s.title, s.creator,
-       coalesce(c.name, case when t.creator = s.creator then t.creator_name end) as creator_name,
-       s.created_at, s.updated_at, s.hcontent, s.file_size, s.on_steam, s.banned, s.source_links, s.channel_links, s.checked_at,
+       coalesce(c.name, s.creator_name, case when t.creator = s.creator then t.creator_name end) as creator_name,
+       s.created_at, s.updated_at, s.hcontent,
+       coalesce(s.file_size, v.file_size) as file_size,
+       s.on_steam, s.banned,
+       case when s.sentinel then s.source_links
+            else array(select distinct unnest(s.source_links || s.about_source_links)) end as source_links,
+       case when s.sentinel then s.channel_links
+            else array(select distinct unnest(s.channel_links || s.about_channel_links)) end as channel_links,
+       s.checked_at,
        coalesce(r.logs, 0) as logs, r.last_seen,
-       g.tags,
-       coalesce(nullif(s.about_versions, '{}'),
-                array(select tag from unnest(g.tags) as tag where tag ~ '^[0-9]+\.[0-9]+$')) as game_versions,
-       coalesce(s.files_translation,
-                case when cardinality(g.tags) > 0 then 'Translation' = any(g.tags) end) as translation,
-       t.description, t.preview_url, t.subscriptions,
-       coalesce(s.item_marks, t.content_descriptors) as content_descriptors, t.required_items
-from steam s
+       coalesce(s.tags, t.tags, '{}') as tags,
+       coalesce(nullif(coalesce(s.about_versions, v.supported_versions), '{}'),
+                array(select tag from unnest(coalesce(s.tags, t.tags)) as tag where tag ~ '^[0-9]+\.[0-9]+$')) as game_versions,
+       coalesce(v.translation,
+                case when cardinality(coalesce(s.tags, t.tags)) > 0
+                     then 'Translation' = any(coalesce(s.tags, t.tags)) end) as translation,
+       coalesce(s.description, t.description) as description,
+       coalesce(s.preview_url, t.preview_url) as preview_url,
+       coalesce(s.subscriptions, t.subscriptions) as subscriptions,
+       coalesce(s.content_descriptors, t.content_descriptors) as content_descriptors,
+       coalesce(s.required_items, t.required_items) as required_items
+from (
+  select workshop_id, true as sentinel, null::integer as app_id,
+         title, creator, null::text as creator_name, created_at, updated_at, latest_hcontent as hcontent,
+         latest_hcontent as scanned,  -- null for log_items' rows, whose versions are not in mods.versions
+         null::bigint as file_size, unavailable_since is null as on_steam, banned,
+         source_links, null::text[] as about_source_links, channel_links, null::text[] as about_channel_links,
+         checked_at, tags, null::text[] as about_versions, null::text as description, null::text as preview_url,
+         null::integer as subscriptions, content_descriptors, null::bigint[] as required_items
+  from mods.items
+  union all
+  select workshop_id, false, app_id,
+         title, creator, creator_name, created_at, updated_at, hcontent, null,
+         file_size, result = 1, coalesce(banned, false),
+         source_links, about_source_links, channel_links, about_channel_links,
+         checked_at, tags, case when about_hcontent = hcontent then supported_versions end, description, preview_url,
+         subscriptions, content_descriptors, required_items
+  from mods.log_items
+) s
+left join lateral (
+  select file_size, supported_versions, translation from mods.versions v
+  where s.sentinel and v.workshop_id = s.workshop_id and v.hcontent = s.scanned offset 0
+) v on true
+left join lateral (
+  select creator, creator_name, tags, description, preview_url, subscriptions, content_descriptors, required_items
+  from mods.log_items t where s.sentinel and t.workshop_id = s.workshop_id offset 0
+) t on true
 left join mods.creators c on c.steamid = s.creator
-left join reach r on r.workshop_id = s.workshop_id
-left join mods.log_items t on t.workshop_id = s.workshop_id
-cross join lateral (select coalesce(s.item_tags, t.tags, '{}') as tags) g;
+left join lateral (
+  select count(*) > 0 as logged,
+         sum(w.logs) filter (where w.evidence = 'listed') as logs,
+         max(w.last_seen) filter (where w.evidence = 'listed') as last_seen
+  from mods.log_workshop_ids w where w.workshop_id = s.workshop_id
+) r on true
+where not exists (select 1 from mods.items i where i.workshop_id = s.workshop_id and not s.sentinel)
+  and (s.app_id = 294100 or s.app_id is null);
 
 grant select on mods.known_packages, mods.known_items to service_role;
 

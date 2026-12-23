@@ -208,6 +208,8 @@ Last, it names the items' creators. Steam's record of an item gives only the cre
 
 The two tables, and the views `mods.known_packages` and `mods.known_items` that merge them with rim-sentinel's, are made by `sql/mods-from-logs.sql`, applied in the SQL editor. They stay apart from rim-sentinel's `mods.items` on purpose: rim-sentinel reads that table back, queues a scan of any item whose stored version differs from Steam's, and skips an id already there when it looks for items it missed, so a row written from here would start or stop its scans. Nothing here writes a table of rim-sentinel's.
 
+Both views cover the whole Workshop, and Supabase stops a statement after about 8 seconds, so how a reader asks matters. Look mods up by `workshop_id`, `package_id` or `creator`. Read a whole view in pages from the last row read, not by `offset`, which reads every earlier row again: `workshop_id=gt.<id>&order=workshop_id&limit=1000` for `known_items`. `known_packages` can have several rows for one item, so a page there starts after the last `workshop_id` and `package_id` together: `workshop_id=gte.<id>&or=(workshop_id.gt.<id>,package_id.gt.<package>)&order=workshop_id,package_id&limit=1000`. A search on part of a title still reads the whole table. The comment above the views in the SQL file says what keeps them fast.
+
 Run `identify` first, so the pairs include the newest parts. It needs no index, so it can run anywhere the env file is; on rimpi, let it give way to the other jobs:
 
 ```
