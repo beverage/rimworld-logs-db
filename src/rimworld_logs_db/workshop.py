@@ -1,11 +1,11 @@
 """workshop: load the logs' Workshop ids into Supabase's mods schema, with Steam's record of each.
 
-Two tables, made by sql/mods-from-logs.sql:
+Two tables:
 
 - mods.log_workshop_ids: the bucket's identify/workshop_ids files summed over every part, one row
   per packageId, Workshop id and kind of evidence. Each load replaces the table: rows are sent
   stamped with the load's time, then rows with an older stamp are deleted.
-- mods.log_items: Steam's public record of each Workshop id in it, of each item rim-sentinel knows,
+- mods.workshop_items: Steam's public record of each Workshop id in it, of each item rim-sentinel knows,
   and of each item already in the table (`pull` adds the whole Workshop), from the keyless
   GetPublishedFileDetails, 100 items a call. An item checked within
   `--refresh-after` days is not asked again; the rest are asked about in order of need, ids never
@@ -15,12 +15,13 @@ Two tables, made by sql/mods-from-logs.sql:
   names the item's creator only by Steam id; creators.py then adds the account's name, which needs
   a Steam key.
 
-Rows are refreshed, never removed for age: a log_items row stays when Steam stops serving its
+Rows are refreshed, never removed for age: a workshop_items row stays when Steam stops serving its
 item, and a pair leaves log_workshop_ids only when no log in the archive shows it any more.
 
-Neither goes into mods.items, rim-sentinel's table, because rim-sentinel reads that one back and
-acts on what it finds (the SQL file says how). This step reads the ids there and writes no table
-of rim-sentinel's.
+rim-sentinel writes workshop_items too, and the database keeps the later of two readings, by
+checked_at. Nothing here goes into mods.items, the list of what rim-sentinel scans, because
+rim-sentinel reads that one back and acts on what it finds (sql/mods-from-logs.sql says how). This
+step only reads the ids there.
 """
 
 from __future__ import annotations
@@ -39,10 +40,10 @@ from .settings import load_env, steam_key
 
 SCHEMA = "mods"
 PAIRS = "log_workshop_ids"
-ITEMS = "log_items"
+ITEMS = "workshop_items"  # rim-sentinel writes it too: the later reading of an item stands
 # The columns only `pull` fills, from the Workshop's list.
 LISTED = ("required_items", "content_descriptors")
-SENTINEL = "items"  # rim-sentinel's table: read here, never written
+SENTINEL = "items"  # what rim-sentinel scans: read here, never written
 BATCH = 1000
 FOUND = 1
 # Steam's answer for an item with no record anyone may see: deleted, private and friends-only alike.
@@ -100,7 +101,7 @@ def push_pairs(send: Send, rows: list[dict], stamp: str) -> int:
 
 
 def checked(send: Send) -> dict[int, str]:
-    """When each item in log_items was last asked about, by Workshop id."""
+    """When each item in workshop_items was last asked about, by Workshop id."""
     rows = supabase.read_items(send, ITEMS, "workshop_id,checked_at")
     return {int(row["workshop_id"]): row["checked_at"] for row in rows}
 
@@ -137,7 +138,7 @@ def tags(detail: dict) -> list[str]:
 
 
 def item_row(detail: dict, stamp: str) -> dict | None:
-    """A log_items row from one of Steam's records: all it says of a public item, the result alone
+    """A workshop_items row from one of Steam's records: all it says of a public item, the result alone
     for one Steam keeps from view, None for any other answer (which says nothing about the item)."""
     workshop_id = int(detail.get("publishedfileid") or 0)
     result = detail.get("result")

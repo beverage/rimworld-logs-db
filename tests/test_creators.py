@@ -12,14 +12,11 @@ from rimworld_logs_db import creators, settings, steamapi, supabase, workshop
 from rimworld_logs_db.common import ConfigError, GiveUp
 
 NOW = dt.datetime(2026, 12, 21, 12, tzinfo=dt.UTC)
-CHECKED = "2026-12-20T00:30:00+00:00"
 
 
-def item(workshop_id, creator, name_checked_at=None, result=1):
+def item(workshop_id, creator, name_checked_at=None):
     return {
         "workshop_id": workshop_id,
-        "result": result,
-        "checked_at": CHECKED,
         "creator": creator,
         "name_checked_at": name_checked_at,
     }
@@ -50,23 +47,23 @@ def posts(send):
     return [call for call in send.calls if call[0] == "POST"]
 
 
-def test_a_name_goes_to_every_item_of_the_account_with_the_columns_an_upsert_needs():
-    send, counts = Recorder(pages=[[item(1, "A"), item(2, "A", result=9)]]), zero()
+def test_a_name_goes_to_every_item_of_the_account_and_nothing_else_does():
+    send, counts = Recorder(pages=[[item(1, "A"), item(2, "A")]]), zero()
     creators.fill(send, lambda ids: {"A": "Mehni"}, ["A"], lambda: None, counts)
     ((_, path, body, prefer),) = posts(send)
-    assert path == "/rest/v1/log_items?on_conflict=workshop_id"
+    assert path == "/rest/v1/workshop_items?on_conflict=workshop_id"
     assert "merge-duplicates" in prefer
     stamps = {row.pop("name_checked_at") for row in body}
     assert len(stamps) == 1
     assert body == [
-        {"workshop_id": 1, "result": 1, "checked_at": CHECKED, "creator_name": "Mehni"},
-        {"workshop_id": 2, "result": 9, "checked_at": CHECKED, "creator_name": "Mehni"},
+        {"workshop_id": 1, "creator_name": "Mehni"},
+        {"workshop_id": 2, "creator_name": "Mehni"},
     ]
     assert counts == {"asked": 1, "named": 1, "no_name": 0, "items": 2}
 
 
-def test_the_rows_are_read_after_steam_answers_so_a_newer_check_is_kept():
-    order, send = [], Recorder(pages=[[item(1, "A", result=9)]])
+def test_the_rows_are_read_after_steam_answers_so_an_item_added_meanwhile_is_named():
+    order, send = [], Recorder(pages=[[item(1, "A")]])
 
     def ask(ids):
         order.append(len(send.calls))
@@ -75,7 +72,7 @@ def test_the_rows_are_read_after_steam_answers_so_a_newer_check_is_kept():
     creators.fill(send, ask, ["A", "B"], lambda: None, zero())
     assert order == [0]
     assert "creator=in.%28A%2CB%29" in send.calls[0][1]
-    assert posts(send)[0][2][0]["result"] == 9
+    assert posts(send)[0][2][0]["workshop_id"] == 1
 
 
 def test_an_account_steam_leaves_out_gets_a_check_time_and_its_name_is_not_touched():

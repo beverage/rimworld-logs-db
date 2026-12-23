@@ -3,7 +3,7 @@
 Two steps, each taking up where an earlier run stopped:
 
 - list: IPublishedFileService/QueryFiles walks the whole Workshop, 100 items a page, with the same
-  record `workshop` gets for the logs' items. Each goes to mods.log_items. An item in the table
+  record `workshop` gets for the logs' items. Each goes to mods.workshop_items. An item in the table
   that the walk did not show (unlisted, hidden or deleted) is then asked about by id.
 - read: each item whose current version was not read yet goes to the Workshop reader (reader/),
   which returns the version's file list and its About/About.xml over one anonymous login. What
@@ -255,7 +255,7 @@ def parsed(answer: dict) -> dict:
 
 
 def about_row(answer: dict, stamp: str) -> dict:
-    """What a version's About.xml says, as log_items columns. A version Steam does not serve gets
+    """What a version's About.xml says, as workshop_items columns. A version Steam does not serve gets
     only the note that it was asked for, which leaves what an earlier version said."""
     asked = {"about_hcontent": answer["hcontent"], "about_read_at": stamp}
     if answer["error"]:
@@ -369,9 +369,9 @@ def store_live(send: Send, client, name: str, run: str) -> Callable[[list[dict]]
         ids = sorted(rows)
         for start in range(0, len(ids), STEAM_BATCH):
             chunk = ids[start : start + STEAM_BATCH]
-            # An upsert must carry every required column; these are read now, so they are the newest.
+            # Which of them still have a row. Only what About.xml says goes, never Steam's answer about the item.
             query = urllib.parse.urlencode(
-                {"select": "workshop_id,result,checked_at", "workshop_id": f"in.({','.join(map(str, chunk))})"}
+                {"select": "workshop_id", "workshop_id": f"in.({','.join(map(str, chunk))})"}
             )
             now = json.loads(send("GET", f"/rest/v1/{workshop.ITEMS}?{query}") or b"[]")
             body = [{**row, **rows[int(row["workshop_id"])]} for row in now]

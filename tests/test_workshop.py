@@ -223,7 +223,7 @@ def test_items_are_asked_about_a_hundred_at_a_time_and_sent_by_kind():
     assert len(waits) == 2
     assert counts == {"asked": 150, "found": 50, "gone": 50, "no_answer": 50}
     for _, path, body, _ in send.calls:
-        assert path == "/rest/v1/log_items?on_conflict=workshop_id"
+        assert path == "/rest/v1/workshop_items?on_conflict=workshop_id"
         assert len({tuple(sorted(row)) for row in body}) == 1
 
 
@@ -237,7 +237,7 @@ def test_an_answer_for_an_id_not_asked_about_is_dropped():
 def test_a_run_asks_about_every_item_any_table_has_and_writes_none_of_rim_sentinels(monkeypatch, capsys):
     pairs = ds.dataset([part([pair("a.mod", 11, "listed", 3, DAY, DAY), pair("b.mod", 22, "listed", 1, DAY, DAY)])])
     tables = {
-        "log_items": [
+        "workshop_items": [
             {"workshop_id": 22, "checked_at": workshop.now_iso()},
             {"workshop_id": 44, "checked_at": "2026-01-01T00:00:00+00:00"},
             {"workshop_id": 55, "checked_at": workshop.now_iso()},
@@ -268,5 +268,5 @@ def test_a_run_asks_about_every_item_any_table_has_and_writes_none_of_rim_sentin
     assert workshop.load([], 7) == 0
     # 22 and 55 were asked about just now. 44 is in no log and not in rim-sentinel: `pull` found it.
     assert asked == ["11", "33", "44"]
-    assert {table for method, table in calls if method != "GET"} == {"log_workshop_ids", "log_items"}
+    assert {table for method, table in calls if method != "GET"} == {"log_workshop_ids", "workshop_items"}
     assert "items=5 due=3 asked=3 found=3" in capsys.readouterr().out

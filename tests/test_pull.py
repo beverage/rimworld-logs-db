@@ -301,8 +301,7 @@ def test_about_xml_becomes_columns_postgres_takes():
 
 
 def test_the_file_lists_go_to_the_bucket_and_then_the_rows_say_they_were_read(folder_bucket):
-    now = {"workshop_id": 1, "result": 1, "checked_at": STAMP}
-    send = Recorder(pages=[[now, {**now, "workshop_id": 404}]])
+    send = Recorder(pages=[[{"workshop_id": 1}, {"workshop_id": 404}]])
     with pull.Reader(READER) as reader:
         answers = reader.read([(1, "7"), (5, "8"), (404, "9")])
     pull.store_live(send, bucket.r2_client({}), "stand-in", "run")(answers)
@@ -318,7 +317,8 @@ def test_the_file_lists_go_to_the_bucket_and_then_the_rows_say_they_were_read(fo
     assert [(row["workshop_id"], row["about_parse"]) for row in refused[2]] == [(404, "refused")]
     # 5 has no row any more, so none is made for it.
     assert [row["workshop_id"] for row in post[2]] == [1]
-    assert post[2][0].items() >= {**now, "package_id": "some.mod1", "about_hcontent": "7"}.items()
+    assert post[2][0].items() >= {"package_id": "some.mod1", "about_hcontent": "7"}.items()
+    assert not {"result", "checked_at"} & {column for row in post[2] + refused[2] for column in row}
 
 
 def test_an_item_is_due_until_its_current_version_was_read():

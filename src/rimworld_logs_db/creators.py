@@ -1,4 +1,4 @@
-"""The names in mods.log_items: each item's creator, as Steam shows the account today.
+"""The names in mods.workshop_items: each item's creator, as Steam shows the account today.
 
 Steam's record of an item names its creator only by Steam id. The name comes from
 ISteamUser/GetPlayerSummaries, 100 accounts a call, which answers a private profile too and
@@ -26,7 +26,7 @@ STEAM_BATCH = 100  # the most accounts one call takes
 MAX_AGE_DAYS = 7
 # Steam returning none of this many accounts is a failed answer, not that many deleted accounts.
 HOLLOW = 10
-ITEMS = "log_items"
+ITEMS = "workshop_items"
 BATCH = 1000
 
 Send = Callable[..., bytes]
@@ -50,9 +50,9 @@ def names(key: str, steamids: list[str]) -> dict[str, str]:
 
 
 def read_items(send: Send, steamids: list[str] | None = None) -> list[dict]:
-    """The log_items rows of these creators, or of every creator, with the columns this step needs."""
+    """The workshop_items rows of these creators, or of every creator, with the columns this step needs."""
     creators = "not.is.null" if steamids is None else f"in.({','.join(steamids)})"
-    columns = "workshop_id,result,checked_at,creator,name_checked_at"
+    columns = "workshop_id,creator,name_checked_at"
     return supabase.read_items(send, ITEMS, columns, creator=creators)
 
 
@@ -84,15 +84,9 @@ def fill(
         found = ask(chunk)
         stamp = now_iso()
         named, unnamed = [], []
-        # An upsert must carry every required column, so result and checked_at go back as they are.
-        # They are read here, not at the start, so a check another run made meanwhile is kept.
+        # Only the name goes: sent back with it, what was just read would undo what rim-sentinel wrote since.
         for item in read_items(send, chunk):
-            row = {
-                "workshop_id": item["workshop_id"],
-                "result": item["result"],
-                "checked_at": item["checked_at"],
-                "name_checked_at": stamp,
-            }
+            row = {"workshop_id": item["workshop_id"], "name_checked_at": stamp}
             if item["creator"] in found:
                 named.append({**row, "creator_name": found[item["creator"]]})
             else:
