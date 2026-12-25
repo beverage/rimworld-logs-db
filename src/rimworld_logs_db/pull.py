@@ -269,6 +269,7 @@ def about_row(answer: dict, stamp: str) -> dict:
         "about_author": text(said["author"]),
         "supported_versions": texts(said["supported_versions"]),
         "dependencies": texts(said["dependencies"]),
+        "dependencies_by_version": {v: texts(ids) for v, ids in said["dependencies_by_version"].items()},
         "load_after": texts(said["load_after"]),
         "load_before": texts(said["load_before"]),
         "about_url": text(said["url"]),
@@ -337,19 +338,31 @@ def read_items(
             store(held)
 
 
-def due(send: Send) -> list[tuple[int, str]]:
-    """The items whose current version was not read yet, those never read at all first."""
+def due(send: Send, requirements: bool = False) -> list[tuple[int, str]]:
+    """The items whose current version was not read yet, those never read at all first. With
+    `requirements`, then those read before what a mod needs was kept by game version, once each: one
+    Steam no longer serves is left alone after that."""
+    columns = "workshop_id,hcontent,about_hcontent,dependencies_by_version"
     rows = supabase.read_items(
         send,
         workshop.ITEMS,
-        "workshop_id,hcontent,about_hcontent",
+        columns + (",dependencies,about_parse" if requirements else ""),
         result=f"eq.{workshop.FOUND}",
         app_id=f"eq.{APP}",
         banned="is.false",
         hcontent="not.is.null",
     )
-    out = [row for row in rows if row["about_hcontent"] != row["hcontent"]]
-    out.sort(key=lambda row: (row["about_hcontent"] is not None, row["workshop_id"]))
+
+    def read(row: dict) -> bool:
+        return row["about_hcontent"] == row["hcontent"]
+
+    def merged(row: dict) -> bool:
+        if not requirements or row["about_parse"] == "refused":
+            return False
+        return bool(row["dependencies"]) and row["dependencies_by_version"] is None
+
+    out = [row for row in rows if not read(row) or merged(row)]
+    out.sort(key=lambda row: (read(row), row["about_hcontent"] is not None, row["workshop_id"]))
     return [(int(row["workshop_id"]), row["hcontent"]) for row in out]
 
 
@@ -461,6 +474,7 @@ def pull(
     out: Path | None = None,
     workers: int = WORKERS,
     max_database_mb: float = MAX_DATABASE_MB,
+    requirements: bool = False,
 ) -> int:
     if bool(sample) != bool(out):
         raise ConfigError("--sample and --out go together: a trial reads that many items into that folder")
@@ -488,7 +502,7 @@ def pull(
     wait = Waiting(with_room(give_way, size, max_database_mb))
 
     # Asked first, so a table without the new columns stops this before an hour of listing.
-    todo = due(send)
+    todo = due(send, requirements)
     if not skip_list:
         began, before = time.monotonic(), workshop.checked(send)
         try:
@@ -503,7 +517,7 @@ def pull(
             return 1
         new = len(set(listed) - set(before))
         report("list", "ok", began, wait, listed=len(listed), new=new, unseen=len(unseen), gone=counts["gone"])
-        todo = due(send)
+        todo = due(send, requirements)
     if limit:
         todo = todo[:limit]
     run = dt.datetime.now(dt.UTC).strftime("%Y%m%dT%H%M%SZ")

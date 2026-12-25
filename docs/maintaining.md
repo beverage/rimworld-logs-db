@@ -227,7 +227,7 @@ A column added to `workshop_items` fills in as each item is asked again. To fill
 `pull` reads every RimWorld item on the Workshop, about 71,000, from Steam. It has two steps, and each takes up where an earlier run stopped.
 
 1. **List.** IPublishedFileService/QueryFiles returns the whole Workshop, 100 items a page, with the same facts `workshop` gets, and each item becomes a row of `mods.workshop_items`. The list also gives the item's required items, the Workshop ids its author picked on the Steam page (`required_items`). It gives Steam's marks for mature content too, by number (`content_descriptors`; the SQL file lists them). Steam leaves that field out of an item with no marks, so an item without it is stored with an empty list. `workshop` gets neither column, so they are as of the last `pull`. They can differ from `dependencies`, which is what About.xml declares. `mods.known_items` shows them for every item, rim-sentinel's included. Items in the table that the list left out (unlisted, hidden or deleted) are then asked about by id. The list has to reach 98% of the total Steam states, or the step stops and says so.
-2. **Read.** Each item whose current version was not read yet goes to the Workshop reader, which returns the version's file list and its About/About.xml. What About.xml says goes to the item's row (`package_id`, `about_name`, `supported_versions` and the rest). The file list, with each file's size and SHA-1, goes to the bucket as `workshop_files/<run>-<part>.parquet`, 1,000 items to a file. The file goes up first, so a row that says it was read always has its file list. No other file of a mod is fetched.
+2. **Read.** Each item whose current version was not read yet goes to the Workshop reader, which returns the version's file list and its About/About.xml. What About.xml says goes to the item's row (`package_id`, `about_name`, `supported_versions` and the rest). The file list, with each file's size and SHA-1, goes to the bucket as `workshop_files/<run>-<part>.parquet`, 1,000 items to a file. The file goes up first, so a row that says it was read always has its file list. No other file of a mod is fetched. `dependencies` names every mod it asks for on any game version, and `dependencies_by_version` what it asks for on each, by the game's rule: a version's own list takes the place of the general one.
 
 The creators' names are filled in last, as `workshop` does.
 
@@ -254,6 +254,16 @@ uv run rimworld-logs-db pull --yield-to rim-sentinel.service --yield-to rimworld
 ```
 
 An item that could not be read is counted as failed and is due again on the next run, except one Steam denies access to or no longer has: its row says `refused` in `about_parse`, and it is due again when its author updates it. When over half of a batch fails, the run stops: that is Steam, not the items. It also stops when the whole database is bigger than 450 MB (`--max-database-mb`), which it looks up about once a minute, because rim-sentinel writes to the same project and Supabase's free plan makes one read-only at 500 MB. A run cut off between a part's file and its rows reads those items again and writes a second file for them, so count files by distinct `workshop_id`, `hcontent` and `path`.
+
+### Reading again what mods need
+
+`dependencies_by_version` came after the first full run, and `dependencies` cannot be split by version afterwards, so it is null on rows read before it. The first `pull` after a mod's next update fills it in; the daily job does not run `pull`. To fill in the rest, run `pull` with `--requirements`, which adds every mod that asks for another and has no such value yet, about 36,000 at first:
+
+```
+uv run rimworld-logs-db pull --skip-list --requirements --yield-to rim-sentinel.service --yield-to rimworld-logs-db-daily.service
+```
+
+A run that stops is started the same way, and `--limit` splits it over days. It writes those mods' file lists to the bucket a second time, which the count by distinct columns above allows for. rim-sentinel's migration `20261225140000_dependencies_by_version.sql` must be live before this code runs `pull`, with or without the option: without the column it stops at the start.
 
 ## Reading the mod lists again after a parser fix
 

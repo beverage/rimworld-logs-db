@@ -5,8 +5,8 @@ The file is the uploader's text, so it is read defensively: a size cap, a BOM st
 regular-expression fallback for files XML refuses (a bare `&` in a description is common). The
 game itself is lenient the same way, so a file this falls back on still loads in RimWorld.
 
-A copy of rim-sentinel's about.py (its commit 33a6ed3), so an item reads the same in both projects'
-tables. Change both copies together.
+A copy of rim-sentinel's about.py, so an item reads the same in both projects' tables. Change both
+copies together.
 """
 
 import re
@@ -37,7 +37,8 @@ def absent(files):
 def empty(parse="missing"):
     return {
         "package_id": None, "package_id_raw": None, "name": None, "author": None,
-        "supported_versions": [], "dependencies": [], "load_after": [], "load_before": [], "url": None,
+        "supported_versions": [], "dependencies": [], "dependencies_by_version": {}, "load_after": [],
+        "load_before": [], "url": None,
         "about_parse": parse, "links": links.extract(),
     }
 
@@ -70,20 +71,46 @@ def _by_version(root, name):
     return out
 
 
-def _deps(root):
-    out = []
-    lists = [_child(root, "modDependencies")]
-    byv = _child(root, "modDependenciesByVersion")
-    if byv is not None:
-        lists += list(byv)
-    for lst in lists:
-        if lst is None:
-            continue
-        for li in lst:
-            pid = _text(_child(li, "packageId"))
-            if pid:
-                out.append(pid)
-    return out
+def _deps(lst):
+    """The packageIds one requirements list names."""
+    return [pid for li in (lst if lst is not None else ()) if (pid := _text(_child(li, "packageId")))]
+
+
+# How many packageIds dependencies_by_version may hold in all. A real mod's come to a few dozen; without a limit, a
+# file that names thousands of game versions and thousands of mods would hold every pair of them.
+MAX_BY_VERSION = 2000
+
+
+def _set_dependencies(out, plain, own):
+    """dependencies: every packageId <modDependencies> (plain) or a version's own list names.
+    dependencies_by_version: what the mod asks for on each game version, as the game works it out
+    (ModMetaData.InitVersionedData). A version's own list, an empty one too, takes the place of
+    <modDependencies> and is not added to it. Empty when no version has a list of its own:
+    dependencies then holds for all of them. A game version it leaves out is one the mod does not
+    say it supports; the game then goes by the newest older one that it does.
+
+    own: (tag, packageIds) of each list in <modDependenciesByVersion>, in the file's order."""
+    out["dependencies"] = _unique_lower([*plain, *(pid for _, ids in own for pid in ids)])
+    lists = {}
+    for tag, ids in own:
+        lists.setdefault(tag.lower().removeprefix("v"), ids)  # of two for one version the game takes the first
+    if not lists:
+        return
+    versions = {v for v in map(_game_version, [*out["supported_versions"], *lists]) if v}
+    held = 0
+    for v in sorted(versions, reverse=True):
+        name = f"{v[0]}.{v[1]}"
+        ids = _unique_lower(lists.get(name, plain))
+        held += len(ids) + 1
+        if held > MAX_BY_VERSION and out["dependencies_by_version"]:
+            break
+        out["dependencies_by_version"][name] = ids
+
+
+def _game_version(text):
+    """(1, 6) for "1.6" or "1.6.4871", as the game reads a version, or None."""
+    m = re.match(r"\s*([0-9]{1,4})\.([0-9]{1,4})\s*(?:\.|$)", text)
+    return (int(m[1]), int(m[2])) if m else None
 
 
 def _unique_lower(values):
@@ -116,7 +143,10 @@ def parse(data):
         author = ", ".join(_items(_child(root, "authors")))
     out["author"] = author or None
     out["supported_versions"] = _items(_child(root, "supportedVersions"))
-    out["dependencies"] = _unique_lower(_deps(root))
+    by_version = _child(root, "modDependenciesByVersion")
+    _set_dependencies(out, _deps(_child(root, "modDependencies")),
+                      [(lst.tag, _deps(lst)) for lst in (by_version if by_version is not None else ())
+                       if isinstance(lst.tag, str)])
     out["load_after"] = _unique_lower(_by_version(root, "loadAfter"))
     out["load_before"] = _unique_lower(_by_version(root, "loadBefore"))
     out["url"] = _text(_child(root, "url")) or None
@@ -146,9 +176,32 @@ def _fallback(text):
     if sv is not None:
         out["supported_versions"] = [x.strip() for x in _all_between(sv, r"<li>", r"</li>") if x.strip()]
     deps = _between(text, r"<modDependencies>", r"</modDependencies>")
-    if deps is not None:
-        out["dependencies"] = _unique_lower(x.strip() for x in _all_between(deps, r"<packageId>", r"</packageId>"))
+    by_version = _between(text, r"<modDependenciesByVersion>", r"</modDependenciesByVersion>")
+    _set_dependencies(out, _package_ids(deps or ""), _version_lists(by_version or ""))
     out["links"] = links.extract(raw_description(text), out["url"])
+    return out
+
+
+def _package_ids(text):
+    return [x.strip() for x in _all_between(text, r"<packageId>", r"</packageId>")]
+
+
+VERSION_TAG = re.compile(r"<(/?)(v?[0-9]+\.[0-9]+)\s*(/?)>", re.IGNORECASE)
+
+
+def _version_lists(text):
+    """(tag, packageIds) of each version's list in the inside of a <modDependenciesByVersion>, in one
+    pass over it. A list with no closing tag ends the reading."""
+    out, opened = [], None
+    for m in VERSION_TAG.finditer(text):
+        closing, tag, empty = m[1], m[2].lower(), m[3]
+        if opened is None and empty:
+            out.append((tag, []))
+        elif opened is None and not closing:
+            opened = (tag, m.end())
+        elif opened is not None and closing and tag == opened[0]:
+            out.append((tag, _package_ids(text[opened[1]:m.start()])))
+            opened = None
     return out
 
 

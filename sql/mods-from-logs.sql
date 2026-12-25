@@ -77,6 +77,9 @@ create index if not exists log_workshop_ids_workshop_id on mods.log_workshop_ids
 -- about_parse is one of mods.versions' words (ok, fallback, missing, not read, too large), or
 -- unreadable (the file broke the parser), or refused (Steam does not serve that version, so the
 -- other fields are an earlier version's, if any).
+-- dependencies names every mod it asks for on any game version. dependencies_by_version is what it asks for
+-- on each: a version's own list takes the place of the general one, as in the game. {}: dependencies holds
+-- for every version. Null: read before this was kept (rim-sentinel's 20261225140000 migration adds it).
 
 -- As the rest of the schema: row-level security with no policy, so the API keys read nothing and
 -- the secret key (service_role) and organization members do. Readers are granted separately.

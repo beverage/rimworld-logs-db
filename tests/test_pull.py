@@ -295,9 +295,24 @@ def test_about_xml_becomes_columns_postgres_takes():
     assert (row["about_parse"], row["about_hcontent"], row["file_count"]) == ("ok", "7", 2)
     none = pull.about_row(by_id["5"], STAMP)
     assert (none["package_id"], none["about_parse"], none["file_count"]) == (None, "missing", 1)
+    assert (row["dependencies_by_version"], none["dependencies_by_version"]) == ({}, {})
     assert row.keys() == none.keys()
     assert pull.text("a\0b\ud83d") == "ab"
     assert pull.text("\0") is None
+
+
+def test_what_a_mod_needs_is_kept_by_game_version():
+    xml = (
+        "<ModMetaData><packageId>a.b</packageId>"
+        "<supportedVersions><li>1.6</li><li>1.7</li></supportedVersions>"
+        "<modDependencies><li><packageId>New.Lib</packageId></li></modDependencies>"
+        "<modDependenciesByVersion><v1.6><li><packageId>Old.Lib</packageId></li></v1.6></modDependenciesByVersion>"
+        "</ModMetaData>"
+    )
+    answer = {"id": "1", "hcontent": "7", "files": [], "about_state": "read", "error": None}
+    row = pull.about_row({**answer, "about": base64.b64encode(xml.encode()).decode()}, STAMP)
+    assert row["dependencies"] == ["new.lib", "old.lib"]
+    assert row["dependencies_by_version"] == {"1.7": ["new.lib"], "1.6": ["old.lib"]}
 
 
 def test_the_file_lists_go_to_the_bucket_and_then_the_rows_say_they_were_read(folder_bucket):
@@ -323,14 +338,39 @@ def test_the_file_lists_go_to_the_bucket_and_then_the_rows_say_they_were_read(fo
 
 def test_an_item_is_due_until_its_current_version_was_read():
     rows = [
-        {"workshop_id": 1, "hcontent": "a", "about_hcontent": "a"},
-        {"workshop_id": 2, "hcontent": "b", "about_hcontent": "a"},
-        {"workshop_id": 3, "hcontent": "c", "about_hcontent": None},
+        {"workshop_id": 1, "hcontent": "a", "about_hcontent": "a", "dependencies_by_version": None},
+        {"workshop_id": 2, "hcontent": "b", "about_hcontent": "a", "dependencies_by_version": None},
+        {"workshop_id": 3, "hcontent": "c", "about_hcontent": None, "dependencies_by_version": None},
     ]
     send = Recorder(pages=[rows])
     assert pull.due(send) == [(3, "c"), (2, "b")]
     asked = urllib.parse.parse_qs(urllib.parse.urlsplit(send.calls[0][1]).query)
     assert (asked["app_id"], asked["result"], asked["banned"]) == (["eq.294100"], ["eq.1"], ["is.false"])
+    # Named, so a table without the column stops a run at its start.
+    assert "dependencies_by_version" in asked["select"][0]
+
+
+def test_mods_read_before_requirements_were_kept_by_version_are_read_again_only_when_asked():
+    def row(workshop_id, now, was, needs, by_version, parse="ok"):
+        return {
+            "workshop_id": workshop_id,
+            "hcontent": now,
+            "about_hcontent": was,
+            "dependencies": needs,
+            "dependencies_by_version": by_version,
+            "about_parse": parse,
+        }
+
+    rows = [
+        row(1, "a", "a", ["x.y"], None),
+        row(2, "b", "b", ["x.y"], {}),  # read since
+        row(3, "c", "c", [], None),  # needs nothing
+        row(4, "d", "d", ["x.y"], None, "refused"),  # Steam does not serve it
+        row(5, "e", "old", ["x.y"], None),
+        row(6, "f", None, None, None, None),
+    ]
+    assert pull.due(Recorder(pages=[rows]), requirements=True) == [(6, "f"), (5, "e"), (1, "a")]
+    assert pull.due(Recorder(pages=[rows])) == [(6, "f"), (5, "e")]
 
 
 def test_a_dropped_connection_or_a_server_error_is_tried_again_and_a_refusal_is_not(monkeypatch):
@@ -385,7 +425,7 @@ def test_a_full_run_lists_asks_about_what_the_list_left_out_and_reads_what_is_du
     steam(page("b", detail(1), detail(2), total=2), page("b", total=2))
     dues = [[], [(1, "91"), (2, "92")]]
     asked, sent, named = [], [], []
-    monkeypatch.setattr(pull, "due", lambda send: dues.pop(0))
+    monkeypatch.setattr(pull, "due", lambda send, requirements: dues.pop(0))
     monkeypatch.setattr(pull.workshop, "checked", lambda send: {1: STAMP, 9: STAMP})
     monkeypatch.setattr(pull.workshop, "fill_items", lambda send, steam, ids, wait, counts: asked.extend(ids))
     monkeypatch.setattr(pull.creators, "load", lambda send, key, wait: named.append(key) or 0)
@@ -409,7 +449,7 @@ def test_a_full_run_lists_asks_about_what_the_list_left_out_and_reads_what_is_du
 def test_a_full_run_stops_before_the_database_is_full(machine, steam, monkeypatch, capsys):
     asked = steam(page("b", detail(1), total=1), page("b", total=1))
     monkeypatch.setattr(pull.supabase, "database_mb", lambda env: 451.0)
-    monkeypatch.setattr(pull, "due", lambda send: [])
+    monkeypatch.setattr(pull, "due", lambda send, requirements: [])
     monkeypatch.setattr(pull.workshop, "checked", lambda send: {})
     assert pull.pull([]) == 1
     assert asked == []
