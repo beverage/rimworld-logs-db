@@ -52,6 +52,11 @@ create index if not exists log_workshop_ids_workshop_id on mods.log_workshop_ids
 -- account Steam no longer returns keeps the name it had. rim-sentinel names its own items' creators
 -- in mods.creators, which this project does not write.
 --
+-- co_creators: the other accounts Steam lists as the item's creators, as Steam ids. Steam's record of an
+-- item does not say, so `co-creators` reads them off each account's own list of files, about weekly.
+-- Null: none is known. Empty: there was one, and Steam no longer lists it. An account that owns no item
+-- of its own is never asked, so it is missing. (rim-sentinel's 20261225200000 migration adds it.)
+--
 -- What a page about the mod shows, as Steam gave it when checked_at. Null: not asked since these columns
 -- came. An item Steam stops answering for keeps the last it had, so a reader checks result first.
 -- description: the Steam page's text, whole, in Steam's own markup ([b], [url=...]). Its author wrote it:

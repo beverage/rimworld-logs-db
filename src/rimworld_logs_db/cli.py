@@ -12,7 +12,21 @@ import os
 import sqlite3
 from pathlib import Path
 
-from . import bucket, download, identify, listing, packing, pipeline, pull, removal, reparse, repos, supabase, workshop
+from . import (
+    bucket,
+    co_creators,
+    download,
+    identify,
+    listing,
+    packing,
+    pipeline,
+    pull,
+    removal,
+    reparse,
+    repos,
+    supabase,
+    workshop,
+)
 from .common import ConfigError, OutOfDate, UploadError, say
 from .settings import DATA_VARIABLE, DEFAULT_DATA, RELEASE_1_6
 
@@ -176,6 +190,11 @@ def build_parser() -> argparse.ArgumentParser:
     )
     items.add_argument("--dry-run", action="store_true", help="read and count, and write nothing")
     items.set_defaults(run=lambda a: workshop.load(a.yield_to, a.refresh_after, a.limit, a.dry_run))
+
+    made = commands.add_parser("co-creators", help="ask Steam which accounts co-created each Workshop item")
+    made.add_argument("--all", action="store_true", help="ask about every account, not the seventh whose day it is")
+    made.add_argument("--dry-run", action="store_true", help="count the accounts, and ask and write nothing")
+    made.set_defaults(run=lambda a: co_creators.load(a.all, a.dry_run))
 
     whole = commands.add_parser("pull", help="read every Workshop item's record, About.xml and file list from Steam")
     whole.add_argument(

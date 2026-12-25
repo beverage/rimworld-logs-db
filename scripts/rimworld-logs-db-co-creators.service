@@ -1,0 +1,12 @@
+[Unit]
+Description=RimWorld Logs DB: which accounts Steam lists as an item's co-creators, a seventh of them a day
+
+[Service]
+Type=oneshot
+WorkingDirectory=%h/.local/share/rimworld-logs-db
+Environment=PYTHONUNBUFFERED=1
+ExecStart=%h/rimworld-logs-db/.venv/bin/rimworld-logs-db co-creators
+StandardOutput=append:%h/.local/share/rimworld-logs-db/co-creators.log
+StandardError=append:%h/.local/share/rimworld-logs-db/co-creators.log
+TimeoutStartSec=3h
+Nice=10

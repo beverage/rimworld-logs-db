@@ -18,7 +18,9 @@ HOST = "https://api.steampowered.com"
 PAUSE = 1.0
 
 
-def get(path: str, params: dict, key: str, what: str, hollow: Callable[[dict], str | None]) -> dict:
+def get(
+    path: str, params: dict, key: str, what: str, hollow: Callable[[dict], str | None], pause: float = PAUSE
+) -> dict:
     """The `response` object of one call, tried again until it comes and is not hollow.
 
     Steam can answer 200 with nothing in it, so `hollow` looks at each answer and returns what is
@@ -29,7 +31,7 @@ def get(path: str, params: dict, key: str, what: str, hollow: Callable[[dict], s
     headers = {"User-Agent": USER_AGENT, "x-webapi-key": key}
     delay, last = 2.0, ""
     for _ in range(listing.ATTEMPTS):
-        time.sleep(PAUSE)
+        time.sleep(pause)
         try:
             with urllib.request.urlopen(urllib.request.Request(url, headers=headers), timeout=60) as response:
                 answer = json.loads(response.read())["response"]
