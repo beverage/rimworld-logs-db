@@ -77,6 +77,13 @@ class Removal:
             self.env = load_env()
         return self.env
 
+    def connect(self) -> None:
+        """Open the bucket, the first time something in it has to change."""
+        if self.client is None:
+            self.client = bucket.r2_client(self.settings())
+            # An old copy of the index would end by backing itself up over the current one.
+            bucket.ensure_current(self.con, self.client, self.settings()["R2_BUCKET"])
+
     def twins(self, gist_id: str, queued: list[str]) -> list[str]:
         """Other uploads of the same log, by content hash, not already queued for removal."""
         row = self.con.execute("SELECT sha256 FROM gists WHERE id = ?", (gist_id,)).fetchone()
@@ -90,14 +97,17 @@ class Removal:
     def remove(self, gist_id: str) -> None:
         """Take one log out of wherever it has got to: staging, a packed part, or nowhere yet."""
         row = self.con.execute(
-            "SELECT state, week, shard, log_no, sha256 FROM gists WHERE id = ?", (gist_id,)
+            "SELECT state, week, shard, log_no, sha256, synced FROM gists WHERE id = ?", (gist_id,)
         ).fetchone()
-        state, week, shard, log_no, sha256 = row or (None, None, None, None, None)
+        state, week, shard, log_no, sha256, synced = row or (None, None, None, None, None, 0)
         say(f"{gist_id}: {state or 'not in the index'}")
         if state == "packed":
             self.rewrite_part(gist_id, shard, log_no)
         elif state == "fetched" and not self.dry_run:
             staged_path(self.data / "staging", week, gist_id).unlink(missing_ok=True)
+        elif state == "removed" and synced and not self.dry_run:
+            # A removal that stopped before the log index was written again. `finish` writes it.
+            self.connect()
         if not self.dry_run:
             self.record(gist_id, sha256, was_packed=state == "packed", shard=shard)
 
@@ -109,10 +119,8 @@ class Removal:
         """
         uploaded = self.con.execute("SELECT uploaded_at FROM parts WHERE shard = ?", (shard,)).fetchone()
         in_bucket = bool(uploaded and uploaded[0])
-        if in_bucket and self.client is None:
-            self.client = bucket.r2_client(self.settings())
-            # An old copy of the index would end by backing itself up over the current one.
-            bucket.ensure_current(self.con, self.client, self.settings()["R2_BUCKET"])
+        if in_bucket:
+            self.connect()
         local = part_paths(self.data, shard)
         targets = {
             LOGS: ("id", gist_id, {}),

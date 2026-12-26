@@ -138,6 +138,21 @@ def test_a_removal_that_stops_before_it_is_finished_by_the_next_run(pushed, monk
     assert pushed.ids.A not in [row["id"] for row in pushed.rows()]
 
 
+def test_removing_the_log_again_finishes_a_removal_that_stopped(pushed, monkeypatch):
+    pushed.update()
+
+    def stop(*args):
+        raise UploadError("cut off")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(log_index, "update", stop)
+        with pytest.raises(UploadError):
+            removal.remove(pushed.data, [pushed.ids.A], level=3)
+    assert pushed.ids.A in [row["id"] for row in pushed.rows()]
+    assert removal.remove(pushed.data, [pushed.ids.A], level=3) == 0
+    assert pushed.ids.A not in [row["id"] for row in pushed.rows()]
+
+
 def test_a_removal_learned_from_supabase_leaves_it(pushed):
     pushed.update()
     gone = pushed.ids.A

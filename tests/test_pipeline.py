@@ -82,6 +82,15 @@ def test_a_run_ends_with_an_error_when_no_download_works(archive, folder_bucket,
             "UPDATE gists SET raw_url = ? WHERE id = ?", (f"http://raw.test/log{number}", f"log{number}")
         )
     archive.con.commit()
+    real_fetch = download.fetch
+
+    def fetch_then_lose_the_bucket(*args, **options):
+        code = real_fetch(*args, **options)
+        monkeypatch.setattr(folder_bucket, "head_object", None)
+        return code
+
+    # The bucket is out of reach as well: the run still says how it ended.
+    monkeypatch.setattr(download, "fetch", fetch_then_lose_the_bucket)
     assert cli.main(["--data", str(archive.data), "run", "--no-supabase"]) == 3
     assert "RESULT run stopped week=2026-W32" in capsys.readouterr().out
     assert archive.state("log0") == "pending"

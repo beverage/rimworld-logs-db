@@ -37,7 +37,7 @@ duckdb rimworld-logs.duckdb
 .read sql/views.sql
 ```
 
-The views are saved in `rimworld-logs.duckdb`. Next time, `duckdb rimworld-logs.duckdb` is the whole setup. A database file set up before 18 December 2026 lacks some of the views: run `.read sql/views.sql` in it once more.
+The views are saved in `rimworld-logs.duckdb`. Next time, `duckdb rimworld-logs.duckdb` is the whole setup. A database file set up before 27 December 2026 lacks some of the views: run `.read sql/views.sql` in it once more.
 
 **3. Check it works.**
 

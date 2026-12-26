@@ -3,7 +3,7 @@
 For each week: download its logs, pack them, upload the part. At most one week
 of logs is on disk at a time, and a run stopped at any point picks up where it
 left off, because every step reads its work from the index. The bucket's log
-index is brought up to date at the end, and before each backup on the way.
+index is brought up to date after each upload.
 
 The newest week with work left is looked up afresh each time round, so weeks
 that a listing adds while a run is under way are picked up. The week still in
@@ -66,10 +66,11 @@ def run(
         supabase.sync_removed(con, env, data)
     # A part packed and not yet uploaded: by an earlier run that stopped, or by `pack` on its own.
     pushed = bucket.push_parts(con, data, client, bucket_name, keep_local=False)[0]
+    indexed = log_index.update(con, data, client, bucket_name)
 
     # Once, before the first week is chosen: a log that fails in this run waits for the next one.
     download.requeue_errors(con, oldest=oldest)
-    finished = indexed = 0
+    finished = 0
     while not weeks or finished < weeks:
         newest = next_week(con, oldest)
         if newest is None:
@@ -80,16 +81,14 @@ def run(
         if code == 0:
             code = packing.pack(data, week=week, level=level)
         if code != 0:
-            indexed = log_index.update(con, data, client, bucket_name) or indexed
             print(f"RESULT run stopped week={week} weeks_done={finished} parts={pushed} log_index={indexed}")
             return code
         pushed += bucket.push_parts(con, data, client, bucket_name, keep_local=False)[0]
+        # Before any backup, which then records what the log index holds.
+        indexed = log_index.update(con, data, client, bucket_name) or indexed
         finished += 1
         if finished % backup_every == 0:
-            indexed = log_index.update(con, data, client, bucket_name) or indexed
             bucket.backup_state(con, data, client, bucket_name)
-    # Before the backup, which then records what the log index holds.
-    indexed = log_index.update(con, data, client, bucket_name) or indexed
     bucket.backup_state(con, data, client, bucket_name)
     print(f"RESULT run ok weeks_done={finished} parts={pushed} log_index={indexed}")
     return 0

@@ -82,7 +82,7 @@ A bucket created in R2's EU jurisdiction is served only from the `.eu.` host. Th
 |---|---|
 | `uv run rimworld-logs-db index --since 2024-11-18` | Lists uploads back to a date into the local index. |
 | `uv run rimworld-logs-db index --new` | Lists only uploads newer than the index already holds. |
-| `uv run rimworld-logs-db run` | For each week, newest first: download, pack, upload. Then brings the log index up to date. |
+| `uv run rimworld-logs-db run` | For each week, newest first: download, pack, upload, bring the log index up to date. |
 | `uv run rimworld-logs-db run --weeks 4` | The same, stopping after four weeks. |
 | `uv run rimworld-logs-db run --since 2026-05-19` | The same, leaving weeks older than the one containing that date. A restart keeps the same bound. |
 | `uv run rimworld-logs-db remove <gist link>` | Takes one log out of the archive. See below. |
@@ -281,7 +281,7 @@ A run that stops is started the same way, and `--limit` splits it over days. It 
 
 `index/log_index.parquet` in the bucket has one row per log, sorted by gist id: the columns of the `logs` files without the mod list, the text and `utf8_ok`, plus `shard`, the part that holds the text. It is about 20 MB. Readers see it as the `log_index` view.
 
-It is written whole from `index.sqlite`, never edited. `run` checks it at the end and at each backup, `remove` and `reparse` when they finish, and `log-index` on its own. Each writes it again only when a log has been added, removed or corrected since, or when the bucket has no such file. `gists.synced` keeps track: it is 1 for the logs the file in the bucket holds, and it changes only after the upload was checked.
+It is written whole from `index.sqlite`, never edited. `run` checks it after each upload, `remove` and `reparse` when they finish, and `log-index` on its own. Each writes it again only when a log has been added, removed or corrected since, or when the bucket has no such file. `gists.synced` keeps track: it is 1 for the logs the file in the bucket holds, and it changes only after the upload was checked.
 
 ## Reading the mod lists again after a parser fix
 
@@ -336,7 +336,7 @@ The dry run downloads the week's files, reports how many rows would go, and chan
 
 1. Rewrites four of that week's files without the log: the log file, `modlists`, `HugslibLogs` and `ActivePatches`. Each is uploaded over the old one and its stored size is checked.
 2. Adds the gist id and the log's content hash to the `removed_logs` table in Supabase, and to the local index. This works for a log the index has not reached yet.
-3. Writes the bucket's log index again without the log. If that is cut short, the next `run` does it.
+3. Writes the bucket's log index again without the log. If that is cut short, the next `run` does it, or the same `remove` again.
 4. Copies the updated index to the bucket.
 
 It also deletes the part's two `identify` files, whose counts include the log. Run `identify` afterwards to write them again without it; until then that part is missing from `mod_workshop_ids` and `mod_assemblies`.
