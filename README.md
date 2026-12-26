@@ -54,6 +54,7 @@ That query also tells you what the archive currently covers. It grows as older w
 |---|---|---|
 | `logs` | uploaded log | game version, mod list, DLC, upload time, uploader, and the full log text |
 | `modlists` | uploaded log | the same mod list, DLC, game version and upload time without the text, plus each mod's name: the fast table for questions about mods |
+| `log_index` | uploaded log | the facts in `logs` without the mod list or the text, in one small file sorted by id: the fast table for looking logs up |
 | `HugslibLogs` | uploaded log | the log's id and upload time, for joining to the patch tables |
 | `ActivePatches` | log and patch | which Harmony patches were active in which log |
 | `HarmonyPatches` | distinct patch | the patched method, the patch method, its kind and priority |

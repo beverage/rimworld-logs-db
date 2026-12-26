@@ -133,14 +133,13 @@ def raw_host(tmp_path, monkeypatch):
 def fake_supabase(tmp_path, monkeypatch):
     """A stand-in for Supabase's REST interface, and an env file pointing at it.
 
-    Upserts into `logs` are recorded in `posts`, the `removed_logs` table is
-    kept in `removed`, and reads and row deletions are recorded in `gets` and
-    `deletes`. Set `reply` to a (status, body) pair to make every POST fail.
+    The `removed_logs` table is kept in `removed`, and every write and read is
+    recorded in `posts` and `gets`. Set `reply` to a (status, body) pair to make every POST fail.
     Like a project that exposes more schemas than `public`, it answers a
     request that does not name `public` on its profile header from another
-    schema, where neither table exists.
+    schema, where the table does not exist.
     """
-    state = SimpleNamespace(posts=[], removed={}, gets=[], deletes=[], reply=None)
+    state = SimpleNamespace(posts=[], removed={}, gets=[], reply=None)
 
     class Handler(http.server.BaseHTTPRequestHandler):
         protocol_version = "HTTP/1.1"
@@ -167,11 +166,9 @@ def fake_supabase(tmp_path, monkeypatch):
                 return
             if state.reply:
                 return self.respond(*state.reply)
-            if self.path.startswith("/rest/v1/removed_logs"):
-                state.removed.update({row["id"]: row for row in rows})
-            else:
-                headers = {key.lower(): value for key, value in self.headers.items()}
-                state.posts.append((self.path, headers, rows))
+            headers = {key.lower(): value for key, value in self.headers.items()}
+            state.posts.append((self.path, headers, rows))
+            state.removed.update({row["id"]: row for row in rows})
             self.respond(201)
 
         def do_GET(self):
@@ -182,12 +179,6 @@ def fake_supabase(tmp_path, monkeypatch):
             offset, limit = int(query.get("offset", ["0"])[0]), int(query["limit"][0])
             listed = sorted(state.removed.values(), key=lambda row: row["id"])[offset : offset + limit]
             self.respond(200, json.dumps(listed).encode("utf-8"))
-
-        def do_DELETE(self):
-            if self.outside_public("Content-Profile"):
-                return
-            state.deletes.append((self.path, self.headers.get("apikey")))
-            self.respond(204)
 
         def log_message(self, *args):
             pass

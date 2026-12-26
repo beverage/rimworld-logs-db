@@ -13,12 +13,12 @@ flowchart TB
         fetch["fetch: download each log once"]
         pack["pack: one week into Parquet"]
         push["push: upload, then delete the local copy"]
-        sync["sync: one row per log"]
+        log_index["log-index: one row per log, in one file"]
     end
 
     subgraph stores["Where the archive lives"]
-        r2[("Cloudflare R2 bucket, private, EU: Parquet files for logs, mod lists and patch tables")]
-        supabase[("Supabase: logs table and removed_logs table")]
+        r2[("Cloudflare R2 bucket, private, EU: Parquet files for logs, mod lists, patch tables and the log index")]
+        supabase[("Supabase: removed_logs table")]
     end
 
     reader["Anyone with a read-only key: DuckDB on their own machine"]
@@ -30,9 +30,10 @@ flowchart TB
     gists -- "raw file host, 6 logs a second" --> fetch
     fetch --> pack
     pack --> push
-    pack --> sync
+    push --> log_index
     push --> r2
-    sync --> supabase
+    log_index --> r2
+    supabase -- "removed logs, copied down first" --> index
     r2 -- "SQL over the files" --> reader
 ```
 
@@ -47,8 +48,8 @@ flowchart TB
     later["Every later index and fetch refuses that log"]
 
     request --> remove
-    remove -- "rewrites that week's files" --> r2
-    remove -- "deletes its row, lists its id and hash" --> supabase
+    remove -- "rewrites that week's files and the log index" --> r2
+    remove -- "lists its id and hash" --> supabase
     supabase -- "copied down before listing" --> later
 ```
 
@@ -58,11 +59,11 @@ flowchart TB
 
 **The puller** is the Python package in [src/rimworld_logs_db](../src/rimworld_logs_db), which the maintainer runs as the `rimworld-logs-db` command. It works a week at a time: download that week's logs, pack them into Parquet, upload, delete the local copy. Its working state is a single SQLite file. [maintaining.md](maintaining.md) maps each step to its module.
 
-**The R2 bucket** holds the data: per upload week, one log file, one file of mod lists without the text, and four patch-table files, plus a backup of the puller's SQLite file. It is private, and Cloudflare does not charge for reads.
+**The R2 bucket** holds the data: per upload week, one log file, one file of mod lists without the text, and four patch-table files, plus the log index and a backup of the puller's SQLite file. The log index is one small file with a row per log: its parsed facts and the name of the file with its text. It is private, and Cloudflare does not charge for reads.
 
-**Supabase** holds two small tables. `logs` has one row per log with its parsed facts and no text. `removed_logs` is the list of logs taken out on request.
+**Supabase** holds one small table for the logs: `removed_logs`, the list of logs taken out on request.
 
-**Readers** run DuckDB on their own machines with a read-only key to the bucket. The nine views in [sql/views.sql](../sql/views.sql) read the Parquet files directly.
+**Readers** run DuckDB on their own machines with a read-only key to the bucket. The ten views in [sql/views.sql](../sql/views.sql) read the Parquet files directly.
 
 ## What lives where
 
@@ -70,14 +71,14 @@ flowchart TB
 |---|---|---|
 | GitHub | the original gists | anyone |
 | The maintainer's machine | `index.sqlite`, and one week of logs while it is being processed | the maintainer |
-| R2 bucket | every log's text, the patch tables, a backup of the index | the maintainer's key to write, read-only keys for collaborators |
-| Supabase | the `logs` and `removed_logs` tables | members of the project |
+| R2 bucket | every log's text, the patch tables, the log index, a backup of the puller's SQLite file | the maintainer's key to write, read-only keys for collaborators |
+| Supabase | the `removed_logs` table | members of the project |
 | A reader's machine | a DuckDB file of views, plus any copies they make | that reader |
 
 ## Why it is shaped this way
 
 - **Files in a bucket, not a database server.** A log averages about 4,000 Harmony patches, so two years is roughly a billion patch rows. Sorted and delta-encoded in Parquet they take about a fifth of a byte each. In a row-store database the same table would be tens of gigabytes.
 - **R2 for the files.** People scan the whole archive, and each full read is several gigabytes. R2 has no charge for data read out of it.
-- **Supabase for the small tables.** One row per log fits its free tier, and it gives a place to look up a single log without downloading anything.
+- **One small file for lookups.** The logs are split by week, so finding one by its id means reading a column of every part. The log index holds a row for every log in about 20 MB, sorted by id, so a reader can look up one log or thousands, or keep a copy.
 - **A week at a time.** The full set is larger as text than the disk of the machine that builds it, so a week is uploaded and deleted before the next is fetched.
 - **The removed list lives in Supabase, not in the puller's own file.** That file can be lost and rebuilt from nothing. A rebuilt index has to refuse removed logs, so it copies the list down before it lists anything.

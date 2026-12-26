@@ -2,7 +2,7 @@
 
 A log's mod list is read once, when its week is packed. It then lives in four
 places: the part's logs and modlists files, the index's `facts`, and the
-Supabase `logs` table. This step reads every packed log's text again and
+bucket's log index. This step reads every packed log's text again and
 brings all four up to date. The index records which parser made each part, so
 parts packed since the fix are left alone and a run that stops is started
 again.
@@ -14,9 +14,10 @@ mods but never lose or reorder the ones it had. A part that fails either check
 stops the run with nothing of it uploaded.
 
 The order of the writes is what makes a stop harmless. The index takes the new
-counts first and marks the logs for `sync`; the two files go up next; the part
-is marked done last. Between the two uploads a reader can see a part whose
-files disagree, for a few seconds.
+counts first and marks the logs for the log index; the two files go up next;
+the part is marked done last. The log index is written once, at the end.
+Between the two uploads a reader can see a part whose files disagree, for a few
+seconds.
 
 Run it on the machine that holds the index, and never at the same time as
 `remove`. A part whose logs file changed while it was read is left for the
@@ -38,7 +39,7 @@ from pathlib import Path
 import pyarrow as pa
 import pyarrow.parquet as pq
 
-from . import bucket, parsing, supabase
+from . import bucket, log_index, parsing
 from .common import say
 from .identify import source_tag, yielding
 from .index_db import open_db
@@ -158,7 +159,6 @@ def reparse_parts(
             bucket.upload_checked(client, name, logs_file, key)
         con.execute("UPDATE parts SET parser = ? WHERE shard = ?", (parsing.PARSER, shard))
         con.commit()
-        supabase.sync_logs(con, env)
         counts["parts"] += 1
         counts["logs"] += logs
         counts["corrected"] += len(corrected)
@@ -176,9 +176,8 @@ def reparse(data: Path, yield_to: list[str], limit: int = 0, level: int = 9) -> 
     pa.set_cpu_count(1)
     with tempfile.TemporaryDirectory(prefix="rimworld-logs-db-reparse-") as work:
         counts = reparse_parts(con, client, env, Path(work), wait, limit, level)
-    # A run stopped between a part's last write and its sync leaves rows for this one.
-    supabase.sync_logs(con, env)
     wait()
+    log_index.update(con, data, client, env["R2_BUCKET"])
     bucket.backup_state(con, data, client, env["R2_BUCKET"])
     print("RESULT reparse ok " + " ".join(f"{key}={value}" for key, value in counts.items()))
     return 0

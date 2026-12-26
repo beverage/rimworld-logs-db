@@ -1,7 +1,7 @@
 """Check that the keys in the env file work. Prints outcomes only, never a key or a value.
 
 Tests the R2 bucket by listing it, then writing, reading back and deleting one
-small object under _check/, and tests that the Supabase logs table answers.
+small object under _check/, and tests that the Supabase removed_logs table answers.
 
 Run:  uv run python scripts/check_credentials.py [env file]
 """
@@ -38,7 +38,7 @@ def attempt(name: str, call) -> bool:
 
 def check_supabase(env: dict[str, str]) -> bool:
     request = urllib.request.Request(
-        env["SUPABASE_URL"].rstrip("/") + "/rest/v1/logs?select=id&limit=1",
+        env["SUPABASE_URL"].rstrip("/") + "/rest/v1/removed_logs?select=id&limit=1",
         headers={
             "apikey": env["SUPABASE_SECRET_KEY"],
             "User-Agent": settings.USER_AGENT,
@@ -48,14 +48,14 @@ def check_supabase(env: dict[str, str]) -> bool:
     try:
         with urllib.request.urlopen(request, timeout=30) as response:
             rows = len(json.loads(response.read()))
-            print(f"Supabase logs table: ok (HTTP {response.status}), rows returned {rows}")
+            print(f"Supabase removed_logs table: ok (HTTP {response.status}), rows returned {rows}")
             return True
     except urllib.error.HTTPError as exc:
         try:
             code = json.loads(exc.read()).get("code")
         except Exception:
             code = None
-        print(f"Supabase logs table: HTTP {exc.code}, code {code}")
+        print(f"Supabase removed_logs table: HTTP {exc.code}, code {code}")
     except Exception as exc:
         print(f"Supabase: FAILED {type(exc).__name__}")
     return False

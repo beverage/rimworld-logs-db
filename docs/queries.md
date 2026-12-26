@@ -184,6 +184,32 @@ GROUP BY version
 ORDER BY version;
 ```
 
+## Looking logs up
+
+`log_index` has one row per log in one small file. Look one up by its gist id, the last part of its `gist.github.com` link:
+
+```sql
+SELECT created_at, week, game_version, mod_count, line_count, shard
+FROM log_index
+WHERE id = '<gist id>';
+```
+
+Then read its text from `logs` with the week that came back, so that only that week's files are opened:
+
+```sql
+SELECT text
+FROM logs
+WHERE week = '<week>' AND id = '<gist id>';
+```
+
+For many lookups, copy the index to your own machine once and query the copy:
+
+```sql
+CREATE OR REPLACE TABLE my_log_index AS FROM log_index;
+```
+
+The copy stays as it was that day. Run the statement again for newer logs.
+
 ## Searching the log text
 
 A search reads the `text` column, which is most of the data. Keep it to one week unless you mean to wait:

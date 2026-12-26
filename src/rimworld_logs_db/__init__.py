@@ -3,7 +3,8 @@
 HugsLib and the standalone Log Publisher upload every shared log as a public
 gist under one GitHub account, HugsLibRecordKeeper. This package lists those
 gists, downloads each log once, packs a week at a time into Parquet, uploads
-the files to a private R2 bucket, and records one row per log in Supabase.
+the files to a private R2 bucket, and keeps one small file there with a row per
+log.
 
 One module per step of the pipeline, in the order the data moves:
 
@@ -12,7 +13,8 @@ One module per step of the pipeline, in the order the data moves:
     parsing            read the mod list, game version and Harmony patches off a log
     packing    pack    write a finished week as Parquet
     bucket     push    upload the week to R2 and drop the local copy
-    supabase   sync    record one row per log, and share the removed list
+    log_index  log-index  write the file with one row per log
+    supabase           share the removed list
     removal    remove  take one log out on request
     pipeline   run     the steps above, week by week; and status
 

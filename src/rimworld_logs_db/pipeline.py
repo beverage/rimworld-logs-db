@@ -1,9 +1,9 @@
 """run: the whole pipeline, one week at a time, newest first. Also status.
 
-For each week: download its logs, pack them, upload the part, record its rows
-in Supabase. At most one week of logs is on disk at a time, and a run stopped
-at any point picks up where it left off, because every step reads its work
-from the index.
+For each week: download its logs, pack them, upload the part. At most one week
+of logs is on disk at a time, and a run stopped at any point picks up where it
+left off, because every step reads its work from the index. The bucket's log
+index is brought up to date at the end, and before each backup on the way.
 
 The newest week with work left is looked up afresh each time round, so weeks
 that a listing adds while a run is under way are picked up. The week still in
@@ -14,7 +14,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from . import bucket, download, packing, supabase
+from . import bucket, download, log_index, packing, supabase
 from .common import now_iso, say, week_of
 from .index_db import open_db
 from .settings import load_env
@@ -58,7 +58,7 @@ def run(
     bucket_name = env["R2_BUCKET"]
     client.head_bucket(Bucket=bucket_name)
     if not no_supabase:
-        supabase.request(env, "GET", "/rest/v1/logs?select=id&limit=1")
+        supabase.request(env, "GET", "/rest/v1/removed_logs?select=id&limit=1")
     con = open_db(data)
     # Before anything is written anywhere: an index that is behind the bucket must not run.
     bucket.ensure_current(con, client, bucket_name)
@@ -69,7 +69,7 @@ def run(
 
     # Once, before the first week is chosen: a log that fails in this run waits for the next one.
     download.requeue_errors(con, oldest=oldest)
-    finished = synced = 0
+    finished = indexed = 0
     while not weeks or finished < weeks:
         newest = next_week(con, oldest)
         if newest is None:
@@ -80,16 +80,18 @@ def run(
         if code == 0:
             code = packing.pack(data, week=week, level=level)
         if code != 0:
-            print(f"RESULT run stopped week={week} weeks_done={finished} parts={pushed} synced={synced}")
+            indexed = log_index.update(con, data, client, bucket_name) or indexed
+            print(f"RESULT run stopped week={week} weeks_done={finished} parts={pushed} log_index={indexed}")
             return code
         pushed += bucket.push_parts(con, data, client, bucket_name, keep_local=False)[0]
-        if not no_supabase:
-            synced += supabase.sync_logs(con, env)
         finished += 1
         if finished % backup_every == 0:
+            indexed = log_index.update(con, data, client, bucket_name) or indexed
             bucket.backup_state(con, data, client, bucket_name)
+    # Before the backup, which then records what the log index holds.
+    indexed = log_index.update(con, data, client, bucket_name) or indexed
     bucket.backup_state(con, data, client, bucket_name)
-    print(f"RESULT run ok weeks_done={finished} parts={pushed} synced={synced}")
+    print(f"RESULT run ok weeks_done={finished} parts={pushed} log_index={indexed}")
     return 0
 
 
@@ -98,7 +100,7 @@ def tree_bytes(root: Path) -> int:
 
 
 def status(data: Path) -> int:
-    """Print where every log stands and what is waiting to upload or sync."""
+    """Print where every log stands and what is waiting to upload."""
     con = open_db(data)
     oldest, newest = con.execute("SELECT MIN(created_at), MAX(created_at) FROM gists").fetchone()
     print(f"data     {data}")
@@ -115,5 +117,7 @@ def status(data: Path) -> int:
     waiting = con.execute("SELECT COUNT(*) FROM parts WHERE uploaded_at IS NULL").fetchone()[0]
     uploaded = con.execute("SELECT COUNT(*) FROM parts WHERE uploaded_at IS NOT NULL").fetchone()[0]
     unsynced = con.execute("SELECT COUNT(*) FROM gists WHERE state = 'packed' AND synced = 0").fetchone()[0]
-    print(f"parts    {uploaded} in the bucket, {waiting} waiting to upload; {unsynced} packed logs not yet in Supabase")
+    print(
+        f"parts    {uploaded} in the bucket, {waiting} waiting to upload; {unsynced} packed logs not in the log index"
+    )
     return 0

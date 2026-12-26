@@ -1,10 +1,10 @@
 #!/usr/bin/env bash
 # RimWorld Logs DB daily job (2026-12-06, Alex: "Let's go daily for the time being").
 # 1. List new uploads. 2. Except on Mondays, pack what has arrived of the open week as its next part.
-# 3. run: upload any packed part, archive any finished week still waiting, back up the index.
-# 4. Sync the open week's logs to Supabase.
-# 5. Read Workshop ids and DLLs off the parts not yet read (identify).
-# 6. Load the Workshop id pairs into Supabase's mods schema, and refresh Steam's record of up to 12,000
+# 3. run: upload any packed part, archive any finished week still waiting, bring the bucket's log index
+#    up to date, back up the local index.
+# 4. Read Workshop ids and DLLs off the parts not yet read (identify).
+# 5. Load the Workshop id pairs into Supabase's mods schema, and refresh Steam's record of up to 12,000
 #    items, new ones first, each about weekly (the whole Workshop, once `pull` has listed it), then name
 #    the creators due, also weekly (workshop).
 # Installed on rimpi as ~/.local/share/rimworld-logs-db/jobs/daily.sh, run by rimworld-logs-db-daily.timer.
@@ -17,7 +17,7 @@ say() { echo "== $(date -u +%FT%TZ) daily: $*"; }
 exec 9>"$data/daily.lock"
 if ! flock -n 9; then say "another daily job holds the lock; nothing done"; exit 0; fi
 if systemctl --user is-active --quiet rimworld-logs-db-run.service \
-   || pgrep -f "rimworld-logs-db (index|fetch|pack|push|sync|run|remove)" >/dev/null; then
+   || pgrep -f "rimworld-logs-db (index|fetch|pack|push|log-index|run|remove)" >/dev/null; then
   say "another rimworld-logs-db command is running; nothing done"; exit 0
 fi
 
@@ -31,11 +31,9 @@ if [ "$(date -u +%u)" != 1 ]; then
 else
   say "Monday: the open week $open_week waits a day"
 fi
-say "upload, archive finished weeks, back up the index"
+say "upload, archive finished weeks, update the log index, back up the local index"
 "$bin" run --since 2024-11-18 --backup-every 1
-say "sync the open week to Supabase"
-"$bin" sync
-# Steps 5 and 6 never open the index. They give way to rim-sentinel while it runs, never to this job's
+# Steps 4 and 5 never open the index. They give way to rim-sentinel while it runs, never to this job's
 # own unit, which would wait on itself.
 say "read Workshop ids and DLLs off the new parts"
 "$bin" identify --yield-to rim-sentinel.service

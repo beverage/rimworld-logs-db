@@ -1,4 +1,4 @@
-"""Keeping the two Supabase tables in step with the index."""
+"""Keeping the removed list in Supabase in step with the index."""
 
 import io
 import urllib.error
@@ -9,21 +9,7 @@ from rimworld_logs_db import listing, supabase
 from rimworld_logs_db.common import ConfigError, UploadError
 
 ENV = {"SUPABASE_URL": "https://x.supabase.co", "SUPABASE_SECRET_KEY": "SECRET"}
-SHARD = "week=2026-W46/part-000.parquet"
 REMOVED_AT = "2026-11-19T00:00:00Z"
-
-
-def add_packed(con, count: int) -> None:
-    """Put `count` packed logs in the index, g0000 upwards, as `pack` leaves them."""
-    for number in range(count):
-        gist_id = f"g{number:04d}"
-        con.execute(
-            "INSERT INTO gists (id, created_at, week, size, raw_url, uploader, state, sha256, shard, log_no)"
-            " VALUES (?, '2026-11-10T08:00:00Z', '2026-W46', 1000, 'u', 'standalone', 'packed', ?, ?, ?)",
-            (gist_id, f"hash-{number}", SHARD, number + 1),
-        )
-        con.execute("INSERT INTO facts VALUES (?, '1.6.4633', 77, 12, 'Biotech,Royalty', 1, 4321, 1)", (gist_id,))
-    con.commit()
 
 
 def removed_rows(*gist_ids: str) -> dict[str, dict]:
@@ -31,17 +17,24 @@ def removed_rows(*gist_ids: str) -> dict[str, dict]:
     return {gist_id: {"id": gist_id, "sha256": f"hash-of-{gist_id}", "removed_at": REMOVED_AT} for gist_id in gist_ids}
 
 
-def test_packed_logs_are_sent_in_batches(con, fake_supabase):
-    add_packed(con, 502)
-    assert supabase.sync_logs(con, fake_supabase.env) == 502
+def remove_here(con, count: int) -> None:
+    """Put `count` logs on the local removed list, r0000 upwards, as `remove --no-supabase` leaves them."""
+    rows = [(f"r{number:04d}", REMOVED_AT, f"hash-{number}") for number in range(count)]
+    con.executemany("INSERT INTO removed (id, removed_at, sha256) VALUES (?, ?, ?)", rows)
+    con.commit()
+
+
+def test_removals_are_sent_in_batches(con, data, fake_supabase):
+    remove_here(con, 502)
+    assert supabase.sync_removed(con, fake_supabase.env, data) == (0, 502)
     assert [len(rows) for _, _, rows in fake_supabase.posts] == [500, 2]
 
 
-def test_the_upsert_carries_the_key_on_the_apikey_header(con, fake_supabase):
-    add_packed(con, 1)
-    supabase.sync_logs(con, fake_supabase.env)
+def test_the_upsert_carries_the_key_on_the_apikey_header(con, data, fake_supabase):
+    remove_here(con, 1)
+    supabase.sync_removed(con, fake_supabase.env, data)
     path, headers, _ = fake_supabase.posts[0]
-    assert path == "/rest/v1/logs?on_conflict=id"
+    assert path == "/rest/v1/removed_logs?on_conflict=id"
     assert headers["apikey"] == "test-key"
     assert headers["prefer"] == supabase.UPSERT
     assert "authorization" not in headers
@@ -49,56 +42,28 @@ def test_the_upsert_carries_the_key_on_the_apikey_header(con, fake_supabase):
 
 def test_every_request_names_the_public_schema(con, data, fake_supabase):
     # The fake answers a request without the profile headers from another schema, as the project does.
-    add_packed(con, 1)
-    assert supabase.sync_logs(con, fake_supabase.env) == 1
-    assert supabase.sync_removed(con, fake_supabase.env, data) == (0, 0)
+    remove_here(con, 1)
+    assert supabase.sync_removed(con, fake_supabase.env, data) == (0, 1)
     assert fake_supabase.posts[0][1]["content-profile"] == "public"
     assert fake_supabase.posts[0][1]["accept-profile"] == "public"
 
 
-def test_a_row_holds_the_logs_facts_and_not_its_text(con, fake_supabase):
-    add_packed(con, 2)
-    supabase.sync_logs(con, fake_supabase.env)
-    rows = {row["id"]: row for _, _, batch in fake_supabase.posts for row in batch}
-    assert rows["g0001"] == {
-        "id": "g0001",
-        "hugslib_log_id": 2,
-        "created_at": "2026-11-10T08:00:00Z",
-        "size_bytes": 1000,
-        "uploader": "standalone",
-        "week": "2026-W46",
-        "shard": SHARD,
-        "sha256": "hash-1",
-        "game_version": "1.6.4633",
-        "game_rev": 77,
-        "mod_count": 12,
-        "dlcs": ["Biotech", "Royalty"],
-        "trimmed": True,
-        "line_count": 4321,
-    }
-
-
-def test_a_log_is_sent_once(con, fake_supabase):
-    add_packed(con, 3)
-    assert supabase.sync_logs(con, fake_supabase.env) == 3
-    assert supabase.sync_logs(con, fake_supabase.env) == 0
-
-
-def test_a_missing_table_is_a_configuration_error(con, fake_supabase):
-    add_packed(con, 1)
-    message = "Could not find the table 'public.logs' in the schema cache"
+def test_a_missing_table_is_a_configuration_error(con, data, fake_supabase):
+    remove_here(con, 1)
+    message = "Could not find the table 'public.removed_logs' in the schema cache"
     fake_supabase.reply = (404, ('{"code":"PGRST205","message":"' + message + '"}').encode("utf-8"))
     with pytest.raises(ConfigError, match="supabase-schema.sql") as raised:
-        supabase.sync_logs(con, fake_supabase.env)
+        supabase.sync_removed(con, fake_supabase.env, data)
     assert message in str(raised.value)
 
 
-def test_a_refused_batch_stays_unsent(con, fake_supabase):
-    add_packed(con, 3)
+def test_a_refused_batch_is_sent_the_next_time(con, data, fake_supabase):
+    remove_here(con, 3)
     fake_supabase.reply = (500, b"boom")
     with pytest.raises(UploadError, match="HTTP 500"):
-        supabase.sync_logs(con, fake_supabase.env)
-    assert con.execute("SELECT COUNT(*) FROM gists WHERE synced = 0").fetchone()[0] == 3
+        supabase.sync_removed(con, fake_supabase.env, data)
+    fake_supabase.reply = None
+    assert supabase.sync_removed(con, fake_supabase.env, data) == (0, 3)
 
 
 def test_the_removed_list_is_read_in_pages(fake_supabase):

@@ -41,7 +41,8 @@ The package has one module per step of the pipeline:
 | `parsing.py` | reads the mod list, game version and Harmony patches off a log |
 | `packing.py` | `pack`: writes a finished week as Parquet |
 | `bucket.py` | `push`: uploads a week to R2 and drops the local copy |
-| `supabase.py` | `sync`: the `logs` and `removed_logs` tables |
+| `log_index.py` | `log-index`: writes the file with one row per log |
+| `supabase.py` | Supabase's REST interface, and the `removed_logs` table |
 | `removal.py` | `remove`: takes one log out |
 | `pipeline.py` | `run`, which chains the steps week by week, and `status` |
 | `repos.py` | `repos`: matches the archive's mods to their GitHub repositories, as the `mod_repos` table |
@@ -81,18 +82,19 @@ A bucket created in R2's EU jurisdiction is served only from the `.eu.` host. Th
 |---|---|
 | `uv run rimworld-logs-db index --since 2024-11-18` | Lists uploads back to a date into the local index. |
 | `uv run rimworld-logs-db index --new` | Lists only uploads newer than the index already holds. |
-| `uv run rimworld-logs-db run` | For each week, newest first: download, pack, upload, sync. |
+| `uv run rimworld-logs-db run` | For each week, newest first: download, pack, upload. Then brings the log index up to date. |
 | `uv run rimworld-logs-db run --weeks 4` | The same, stopping after four weeks. |
 | `uv run rimworld-logs-db run --since 2026-05-19` | The same, leaving weeks older than the one containing that date. A restart keeps the same bound. |
 | `uv run rimworld-logs-db remove <gist link>` | Takes one log out of the archive. See below. |
-| `uv run rimworld-logs-db status` | Counts by state, and what is waiting to upload or sync. |
+| `uv run rimworld-logs-db status` | Counts by state, and what is waiting to upload. |
+| `uv run rimworld-logs-db log-index` | Writes the bucket's log index again if it is out of date. See below. |
 | `uv run rimworld-logs-db repos --code-search all --push` | Rebuilds the `mod_repos` table and uploads it. Code search makes a full run take more than a day. See [repos.md](repos.md). |
 | `uv run rimworld-logs-db identify` | Reads each mod's Workshop ids and DLLs off the parts not yet read. See below. |
 | `uv run rimworld-logs-db reparse` | Reads the mod lists of parts made by an older parser again. See below. |
 | `uv run rimworld-logs-db workshop` | Loads the Workshop id pairs into Supabase and asks Steam about their items. See below. |
 | `uv run rimworld-logs-db co-creators` | Asks Steam which accounts co-created each item, a seventh of the accounts a day. See below. |
 
-`run` chains four steps that also exist as commands of their own, for redoing one by hand: `fetch`, `pack`, `push` and `sync`. Every command resumes where an earlier one stopped. The week still in progress is skipped, because uploads are still arriving for it.
+`run` chains four steps that also exist as commands of their own, for redoing one by hand: `fetch`, `pack`, `push` and `log-index`. Every command resumes where an earlier one stopped. The week still in progress is skipped, because uploads are still arriving for it.
 
 `uv run rimworld-logs-db <command> --help` lists a command's options. `uv run python -m rimworld_logs_db` is the same program.
 
@@ -136,7 +138,7 @@ erDiagram
     text shard FK
     text error
     integer log_no "logs.hugslib_log_id"
-    integer synced
+    integer synced "1 when the log index holds it"
   }
   facts {
     text id PK
@@ -220,7 +222,7 @@ uv run rimworld-logs-db workshop --yield-to rim-sentinel.service --yield-to rimw
 
 `--dry-run` reads the pairs and Supabase's `checked_at` column and says how many items are due, writing nothing.
 
-On rimpi both steps run at the end of the daily job, after `sync`: `identify` reads the day's new part, and `workshop --limit 12000` reloads the pairs and asks Steam about at most 12,000 items, 120 calls. At 7 days a full refresh of the Workshop's 71,000 or so items needs about 10,200 a day, so the cap leaves room for new mods and for catching up. `pull` checks every item at once, so they all fall due together a week later and that round takes six days. This refresh does not reach what only `pull` reads: required items, content marks and About.xml. `scripts/rimpi-daily.sh` is the job as installed there.
+On rimpi both steps run at the end of the daily job, after `run`: `identify` reads the day's new part, and `workshop --limit 12000` reloads the pairs and asks Steam about at most 12,000 items, 120 calls. At 7 days a full refresh of the Workshop's 71,000 or so items needs about 10,200 a day, so the cap leaves room for new mods and for catching up. `pull` checks every item at once, so they all fall due together a week later and that round takes six days. This refresh does not reach what only `pull` reads: required items, content marks and About.xml. `scripts/rimpi-daily.sh` is the job as installed there.
 
 A column added to `workshop_items` fills in as each item is asked again. To fill it at once, run `workshop --refresh-after 0` (with the same `--yield-to`), which asks about every item, about 710 calls; tags were added this way, and so were the description, preview address and subscriber count. The tags carry the game versions authors mark (`1.6`, `1.7`), and `mods.known_items.game_versions` uses them for items whose About.xml rim-sentinel has not read. `mods.known_items.translation` likewise takes rim-sentinel's verdict from the item's files when it has one, else the Translation tag. rim-sentinel's migration must be in place before `sql/mods-from-logs.sql` is run again. A null in `content_descriptors`, Steam's marks for mature content, means not known.
 
@@ -275,9 +277,15 @@ uv run rimworld-logs-db pull --skip-list --requirements --yield-to rim-sentinel.
 
 A run that stops is started the same way, and `--limit` splits it over days. It writes those mods' file lists to the bucket a second time, which the count by distinct columns above allows for. rim-sentinel's migration `20261225140000_dependencies_by_version.sql` must be live before this code runs `pull`, with or without the option: without the column it stops at the start.
 
+## The log index
+
+`index/log_index.parquet` in the bucket has one row per log, sorted by gist id: the columns of the `logs` files without the mod list, the text and `utf8_ok`, plus `shard`, the part that holds the text. It is about 20 MB. Readers see it as the `log_index` view.
+
+It is written whole from `index.sqlite`, never edited. `run` checks it at the end and at each backup, `remove` and `reparse` when they finish, and `log-index` on its own. Each writes it again only when a log has been added, removed or corrected since, or when the bucket has no such file. `gists.synced` keeps track: it is 1 for the logs the file in the bucket holds, and it changes only after the upload was checked.
+
 ## Reading the mod lists again after a parser fix
 
-A log's mod list is read when its week is packed, and kept in the part's `logs` and `modlists` files, the index's `facts` and the Supabase `logs` table. When a change to `parsing.py` makes `parse_log` read lists differently, raise `PARSER` there. `reparse` then reads every part packed by an older parser again and corrects all four.
+A log's mod list is read when its week is packed, and kept in the part's `logs` and `modlists` files, the index's `facts` and the bucket's log index. When a change to `parsing.py` makes `parse_log` read lists differently, raise `PARSER` there. `reparse` then reads every part packed by an older parser again and corrects all four.
 
 1. Deploy the new code between runs, so the parts packed from then on are right.
 2. `uv run rimworld-logs-db reparse --limit 1`, on the machine that holds the index. It takes `--yield-to` as `identify` does.
@@ -327,8 +335,8 @@ uv run rimworld-logs-db remove https://gist.github.com/HugsLibRecordKeeper/<gist
 The dry run downloads the week's files, reports how many rows would go, and changes nothing. The real run then does four things:
 
 1. Rewrites four of that week's files without the log: the log file, `modlists`, `HugslibLogs` and `ActivePatches`. Each is uploaded over the old one and its stored size is checked.
-2. Deletes the log's row from the Supabase table.
-3. Adds the gist id and the log's content hash to the `removed_logs` table in Supabase, and to the local index. This works for a log the index has not reached yet.
+2. Adds the gist id and the log's content hash to the `removed_logs` table in Supabase, and to the local index. This works for a log the index has not reached yet.
+3. Writes the bucket's log index again without the log. If that is cut short, the next `run` does it.
 4. Copies the updated index to the bucket.
 
 It also deletes the part's two `identify` files, whose counts include the log. Run `identify` afterwards to write them again without it; until then that part is missing from `mod_workshop_ids` and `mod_assemblies`.
@@ -349,7 +357,7 @@ Run `remove` between runs. If a `run` is working on the same week at that moment
 uv run pytest
 ```
 
-The suite is 204 tests and takes about 13 seconds. Three download tests wait out real pauses of two to four seconds each, which is most of that time.
+The suite is 348 tests and takes about 25 seconds. Three download tests wait out real pauses of two to four seconds each, which is most of that time.
 
 No test touches GitHub, R2 or Supabase. A local HTTP server stands in for GitHub's raw file host, another for Supabase's REST interface, and a folder for the bucket. Those fixtures are in `tests/conftest.py`, along with `archive`, which packs six made-up logs into a part for the packing and removal tests to work on.
 
@@ -362,7 +370,8 @@ No test touches GitHub, R2 or Supabase. A local HTTP server stands in for GitHub
 | `test_backfill.py` | building an old part's modlists file from its logs file, and what stops it |
 | `test_identify.py` | reading Workshop ids and DLLs off logs, and which parts are read again |
 | `test_reparse.py` | correcting a part's mod lists in all four places, the checks before an upload, and a run that stops halfway |
-| `test_supabase.py` | upserting log rows, and merging the removed list both ways |
+| `test_log_index.py` | what the log index holds, when it is written again, and a write that is cut short |
+| `test_supabase.py` | merging the removed list both ways, and the errors Supabase answers with |
 | `test_workshop.py` | summing the Workshop id pairs, replacing them in Supabase, and turning Steam's records into item rows |
 | `test_co_creators.py` | reading co-creators off each account's files, and what takes a credit away |
 | `test_links.py` | rim-sentinel's link rules, copied with them |
@@ -385,7 +394,7 @@ The scripts in `scripts/` read real data, so they are run by hand and are not pa
 |---|---|---|
 | `uv run python scripts/check_credentials.py` | the env file | The R2 token can list, write, read and delete; the Supabase table answers. |
 | `uv run python scripts/check_packed.py` | packed files on disk | Every log's patch set rebuilds exactly from the four patch tables, and its modlists row matches its log. |
-| `uv run python scripts/check_bucket.py` | the env file and the index | The bucket holds all six files of every uploaded part, its row counts match the index, and each part's two mod lists agree. |
+| `uv run python scripts/check_bucket.py` | the env file and the index | The bucket holds all six files of every uploaded part, its row counts match the index, each part's two mod lists agree, and the log index says what the logs files say. |
 | `uv run python scripts/check_docs.py` | the env file | Every SQL block in the docs runs against the bucket, from a fresh setup. |
 
 `check_packed.py` needs a week's files before they are uploaded: pack with `--keep-staging` and run it before `push`.

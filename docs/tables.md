@@ -1,11 +1,12 @@
 # Tables
 
-Nine views, created by [sql/views.sql](../sql/views.sql). `logs` holds everything about a log. `modlists` holds the same mod lists without the text, and is the one to query about mods. Four hold the Harmony patch list in a compact, joinable form. `mod_workshop_ids` and `mod_assemblies` tie each packageId to its Steam Workshop items and its DLLs. `mod_repos` maps mods to their GitHub repositories and is described on [a page of its own](repos.md).
+Ten views, created by [sql/views.sql](../sql/views.sql). `logs` holds everything about a log. `modlists` holds the same mod lists without the text, and is the one to query about mods. `log_index` holds a log's other facts in one small file, for looking logs up. Four hold the Harmony patch list in a compact, joinable form. `mod_workshop_ids` and `mod_assemblies` tie each packageId to its Steam Workshop items and its DLLs. `mod_repos` maps mods to their GitHub repositories and is described on [a page of its own](repos.md).
 
 ```mermaid
 erDiagram
   logs ||--|| HugslibLogs : "same log"
   logs ||--|| modlists : "same log"
+  logs ||--|| log_index : "same log"
   HugslibLogs ||--o{ ActivePatches : "has active"
   HarmonyPatches ||--o{ ActivePatches : "active in"
   HarmonyPatchNamespaces ||--o{ HarmonyPatches : "contains"
@@ -107,6 +108,17 @@ One row per uploaded log, with the columns of `logs` that questions about mods u
 It holds nothing `logs` does not, apart from the names, and it reads much faster. `logs` keeps 64 logs to a row group so a text search can skip to the logs it wants, which leaves its `mods` column in about 3,900 pieces across the archive, each between two blocks of text and so a request of its own. `modlists` keeps up to 2,048 logs to a row group, about 170 in all, so a query over every mod list takes seconds where the same query on `logs` takes minutes. Join it to `logs` on `hugslib_log_id` only for the uploader, the size or the text.
 
 A packageId can be printed under more than one name: in one week of 2,123 logs, 828 of 19,883 packageIds were.
+
+## log_index
+
+One row per uploaded log, in one file of about 20 MB sorted by `id`.
+
+| Column | Type | Meaning |
+|---|---|---|
+| `id`, `hugslib_log_id`, `created_at`, `week`, `size`, `uploader`, `sha256`, `game_version`, `game_rev`, `mod_count`, `dlcs`, `trimmed`, `line_count` | | As in `logs`. |
+| `shard` | text | The part that holds the log, such as `week=2026-W46/part-000.parquet`. Its text is in the bucket under `logs/` and that name. |
+
+It holds nothing `logs` does not. `logs` is split by week, so finding a log by its id there reads the `id` column of every file. This view reads one file, and finds a thousand logs about as fast as one. [queries.md](queries.md#looking-logs-up) shows how to go from an id to the text, and how to keep a copy.
 
 ## HugslibLogs
 

@@ -48,7 +48,7 @@ def test_since_takes_a_date_on_the_command_line():
 def test_a_part_packed_before_the_run_is_uploaded_and_counted(archive, folder_bucket, capsys):
     # The daily job packs the open week with `pack`, then lets `run` upload it.
     assert cli.main(["--data", str(archive.data), "run", "--no-supabase"]) == 0
-    assert "RESULT run ok weeks_done=0 parts=1 synced=0" in capsys.readouterr().out
+    assert "RESULT run ok weeks_done=0 parts=1 log_index=6" in capsys.readouterr().out
     assert (folder_bucket.root / "logs" / archive.shard).is_file()
 
 

@@ -12,7 +12,7 @@ def test_status_runs_on_an_empty_data_folder(data, capsys):
 
 def test_a_missing_env_file_ends_the_command_with_a_message(data, tmp_path, monkeypatch, capsys):
     monkeypatch.setenv(settings.ENV_VARIABLE, str(tmp_path / "absent"))
-    assert cli.main(["--data", str(data), "sync"]) == 1
+    assert cli.main(["--data", str(data), "log-index"]) == 1
     assert "error: cannot read" in capsys.readouterr().err
 
 

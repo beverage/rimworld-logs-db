@@ -92,4 +92,4 @@ def test_removal_is_refused_from_an_index_that_is_behind(archive, folder_bucket)
     assert archive.state(archive.ids.A) == "packed"
     assert {key: (folder_bucket.root / key).read_bytes() for key in before} == before
     assert STATE_KEY not in objects(folder_bucket)
-    assert archive.supabase.deletes == []
+    assert archive.supabase.removed == {}

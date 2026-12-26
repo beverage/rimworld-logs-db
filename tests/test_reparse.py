@@ -8,9 +8,9 @@ import pyarrow.parquet as pq
 import pytest
 from conftest import make_log
 
-from rimworld_logs_db import bucket, cli, index_db, packing, parsing, reparse, supabase
+from rimworld_logs_db import bucket, cli, index_db, log_index, packing, parsing, reparse
 from rimworld_logs_db.common import OutOfDate
-from rimworld_logs_db.layout import bucket_key
+from rimworld_logs_db.layout import LOG_INDEX_KEY, bucket_key
 
 BUCKET = "stand-in"
 OLD_LINE = re.compile(r"^(?P<name>.*)\((?P<package>[^()\s]+)\)(?:\[[^\]]*\])?: ")
@@ -25,7 +25,7 @@ def make_marked(seed: int, marked: bool = True) -> bytes:
 
 @pytest.fixture
 def old(data, con, stage_log, fake_supabase, folder_bucket, monkeypatch):
-    """A part in the stand-in bucket, packed and synced by the parser that read one version mark."""
+    """A part in the stand-in bucket, packed and in the log index, by the parser that read one version mark."""
     logs = {"a" * 32: make_marked(1), "b" * 32: make_marked(2, marked=False), "c" * 32: make_marked(3)}
     for number, (gist_id, raw) in enumerate(logs.items()):
         stage_log(gist_id, f"2026-09-29T10:00:0{number}Z", raw)
@@ -35,8 +35,7 @@ def old(data, con, stage_log, fake_supabase, folder_bucket, monkeypatch):
         patch.setattr(packing, "BATCH_LOGS", 2)
         assert packing.pack(data, include_open=True, level=3) == 0
     bucket.push_parts(con, data, folder_bucket, BUCKET, keep_local=False)
-    supabase.sync_logs(con, fake_supabase.env)
-    fake_supabase.posts.clear()
+    assert log_index.update(con, data, folder_bucket, BUCKET) == 3
     return con
 
 
@@ -71,11 +70,13 @@ def test_all_four_places_get_the_full_list(old, folder_bucket, fake_supabase, tm
         (2, ""),
         (4, "Royalty"),
     ]
-    (_, _, rows) = fake_supabase.posts[0]
-    assert {row["id"][0]: (row["mod_count"], row["dlcs"]) for row in rows} == {
-        "a": (4, ["Royalty"]),
-        "c": (4, ["Royalty"]),
-    }
+    log_index.update(old, tmp_path, folder_bucket, BUCKET)
+    rows = pq.read_table(folder_bucket.root / LOG_INDEX_KEY).to_pylist()
+    assert [(row["id"][0], row["mod_count"], row["dlcs"]) for row in rows] == [
+        ("a", 4, ["Royalty"]),
+        ("b", 2, []),
+        ("c", 4, ["Royalty"]),
+    ]
 
 
 def test_the_logs_file_keeps_its_row_groups(old, folder_bucket, fake_supabase, tmp_path):
@@ -132,10 +133,9 @@ def test_a_run_stopped_between_the_two_uploads_is_finished_by_the_next(
         patch.setattr(bucket, "upload_checked", stop_at_logs)
         with pytest.raises(OSError, match="cut off"):
             run(old, folder_bucket, fake_supabase, tmp_path)
-    assert fake_supabase.posts == []
     assert run(old, folder_bucket, fake_supabase, tmp_path)["corrected"] == 2
     assert stored(folder_bucket, "logs")["mod_count"].to_pylist() == [4, 2, 4]
-    assert len(fake_supabase.posts[0][2]) == 2
+    assert old.execute("SELECT COUNT(*) FROM gists WHERE synced = 0").fetchone() == (2,)
 
 
 def test_a_part_rewritten_while_it_is_read_is_left_for_the_next_run(old, folder_bucket, fake_supabase, tmp_path):
@@ -151,7 +151,6 @@ def test_a_part_rewritten_while_it_is_read_is_left_for_the_next_run(old, folder_
     assert run(old, folder_bucket, fake_supabase, tmp_path, wait=removed_meanwhile)["changed"] == 1
     assert stored(folder_bucket, "logs").equals(without_first)
     assert old.execute("SELECT parser FROM parts").fetchone() == (1,)
-    assert fake_supabase.posts == []
 
 
 def test_a_list_that_would_lose_a_mod_stops_the_part_unsent(old, folder_bucket, fake_supabase, tmp_path, monkeypatch):
@@ -182,6 +181,7 @@ def test_the_command_backs_the_index_up(old, data, folder_bucket, fake_supabase,
     assert "RESULT reparse ok parts=1 logs=3 corrected=2 changed=0" in capsys.readouterr().out
     copy = sqlite3.connect(folder_bucket.root / "state/index.sqlite")
     assert copy.execute("SELECT parser FROM parts").fetchone() == (parsing.PARSER,)
+    assert pq.read_table(folder_bucket.root / LOG_INDEX_KEY)["mod_count"].to_pylist() == [4, 2, 4]
 
 
 def test_an_index_behind_the_bucket_is_refused(old, folder_bucket, fake_supabase, tmp_path):

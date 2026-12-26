@@ -5,10 +5,10 @@ has to reach everywhere the log is, and has to last:
 
 1. The week's log file, modlists, HugslibLogs and ActivePatches are
    rewritten without the log and uploaded over the old files.
-2. Its row is deleted from the Supabase `logs` table.
-3. Its id and content hash go on the removed list, in Supabase and in the
+2. Its id and content hash go on the removed list, in Supabase and in the
    local index. Listing refuses that id from then on, and a download with
    that content is discarded, which covers the same log uploaded twice.
+3. The bucket's log index is written again without it.
 4. A fresh copy of the index goes to the bucket.
 
 The patch dictionary is not rewritten. It names mods' patch methods, which
@@ -26,7 +26,7 @@ from pathlib import Path
 import pyarrow.compute as pc
 import pyarrow.parquet as pq
 
-from . import bucket, supabase
+from . import bucket, log_index, supabase
 from .common import now_iso, say
 from .index_db import open_db
 from .layout import IDENTIFY_TABLES, LOGS, MODLISTS, bucket_key, part_paths, staged_path
@@ -96,8 +96,6 @@ class Removal:
         say(f"{gist_id}: {state or 'not in the index'}")
         if state == "packed":
             self.rewrite_part(gist_id, shard, log_no)
-            if not self.dry_run and not self.no_supabase:
-                supabase.request(self.settings(), "DELETE", f"/rest/v1/logs?id=eq.{gist_id}")
         elif state == "fetched" and not self.dry_run:
             staged_path(self.data / "staging", week, gist_id).unlink(missing_ok=True)
         if not self.dry_run:
@@ -166,7 +164,7 @@ class Removal:
             "INSERT OR REPLACE INTO removed (id, removed_at, sha256) VALUES (?, ?, ?)",
             (gist_id, entry["removed_at"], sha256),
         )
-        con.execute("UPDATE gists SET state = 'removed', synced = 0, error = NULL WHERE id = ?", (gist_id,))
+        con.execute("UPDATE gists SET state = 'removed', error = NULL WHERE id = ?", (gist_id,))
         con.execute("DELETE FROM facts WHERE id = ?", (gist_id,))
         if was_packed:
             con.execute("UPDATE parts SET logs = logs - 1 WHERE shard = ?", (shard,))
@@ -174,8 +172,9 @@ class Removal:
         self.removed += 1
 
     def finish(self) -> None:
-        """Back the index up if the bucket was changed, so the copy there matches."""
+        """If the bucket was changed, write its log index again and back the index up, so both match it."""
         if self.client is not None and not self.dry_run:
+            log_index.update(self.con, self.data, self.client, self.settings()["R2_BUCKET"])
             bucket.backup_state(self.con, self.data, self.client, self.settings()["R2_BUCKET"])
 
 

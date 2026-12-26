@@ -69,6 +69,7 @@ CREATE TABLE IF NOT EXISTS removed (
 # Columns added after the first index files were written.
 ADDED_COLUMNS = (
     ("gists", "log_no", "INTEGER"),
+    # 1 when the log is in the bucket's log index as it stands. See log_index.py.
     ("gists", "synced", "INTEGER NOT NULL DEFAULT 0"),
     ("removed", "sha256", "TEXT"),
     # parsing.PARSER when the part's mod lists were read. Empty means 1.

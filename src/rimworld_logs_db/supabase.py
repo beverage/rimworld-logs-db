@@ -1,15 +1,11 @@
-"""sync: keep two small tables in Supabase.
-
-`logs` has one row per packed log: its id, upload time and parsed facts, never
-its text. It is small enough for a free project and gives a place to look up
-one log without downloading anything.
+"""Supabase: its REST interface, and the list of removed logs kept there.
 
 `removed_logs` is the list of logs taken out on request, and this is its home.
 The local index can be lost and rebuilt from nothing, and a rebuilt index must
 still refuse those logs, so the list is merged both ways before anything is
 listed: removals made elsewhere are learned, and removals made here are sent.
 
-Both tables are reached through Supabase's REST interface with the project's
+Tables are reached through Supabase's REST interface with the project's
 secret key, which has to travel on the `apikey` header. Every request names its
 schema on the Accept-Profile and Content-Profile headers, `public` unless the
 caller says otherwise: a request without them is answered from the first of the
@@ -30,9 +26,8 @@ from collections.abc import Callable
 from pathlib import Path
 
 from .common import ConfigError, UploadError
-from .index_db import open_db
 from .layout import staged_path
-from .settings import SUPABASE_KEYS, USER_AGENT, load_env, require
+from .settings import SUPABASE_KEYS, USER_AGENT, require
 
 UPSERT = "resolution=merge-duplicates,return=minimal"
 BATCH = 500
@@ -116,43 +111,6 @@ def database_mb(env: dict[str, str]) -> float:
     return max(map(float, sizes))
 
 
-def sync_logs(con: sqlite3.Connection, env: dict[str, str]) -> int:
-    """Upsert every packed log the `logs` table lacks. Returns how many were sent."""
-    synced = 0
-    while True:
-        rows = con.execute(
-            "SELECT g.id, g.log_no, g.created_at, g.size, g.uploader, g.week, g.shard, g.sha256,"
-            " f.game_version, f.game_rev, f.mod_count, f.dlcs, f.trimmed, f.line_count"
-            " FROM gists g JOIN facts f ON f.id = g.id WHERE g.state = 'packed' AND g.synced = 0 LIMIT ?",
-            (BATCH,),
-        ).fetchall()
-        if not rows:
-            return synced
-        body = [
-            {
-                "id": row[0],
-                "hugslib_log_id": row[1],
-                "created_at": row[2],
-                "size_bytes": row[3],
-                "uploader": row[4],
-                "week": row[5],
-                "shard": row[6],
-                "sha256": row[7],
-                "game_version": row[8],
-                "game_rev": row[9],
-                "mod_count": row[10],
-                "dlcs": row[11].split(",") if row[11] else [],
-                "trimmed": bool(row[12]),
-                "line_count": row[13],
-            }
-            for row in rows
-        ]
-        request(env, "POST", "/rest/v1/logs?on_conflict=id", body, UPSERT)
-        con.executemany("UPDATE gists SET synced = 1 WHERE id = ?", [(row[0],) for row in rows])
-        con.commit()
-        synced += len(rows)
-
-
 def remote_removed(env: dict[str, str]) -> dict[str, dict]:
     """The whole `removed_logs` table, by gist id."""
     listed, offset = {}, 0
@@ -186,7 +144,7 @@ def sync_removed(con: sqlite3.Connection, env: dict[str, str], data: Path) -> tu
             "INSERT OR IGNORE INTO removed (id, removed_at, sha256) VALUES (?, ?, ?)",
             (row["id"], row["removed_at"], row.get("sha256")),
         )
-        con.execute("UPDATE gists SET state = 'removed', synced = 0 WHERE id = ? AND state != 'removed'", (row["id"],))
+        con.execute("UPDATE gists SET state = 'removed' WHERE id = ? AND state != 'removed'", (row["id"],))
     con.commit()
     unsent = [
         {"id": gist_id, "removed_at": row[1], "sha256": row[2]}
@@ -196,10 +154,3 @@ def sync_removed(con: sqlite3.Connection, env: dict[str, str], data: Path) -> tu
     for start in range(0, len(unsent), BATCH):
         request(env, "POST", "/rest/v1/removed_logs?on_conflict=id", unsent[start : start + BATCH], UPSERT)
     return len(learned), len(unsent)
-
-
-def sync(data: Path) -> int:
-    """Send every packed log not yet in the `logs` table."""
-    con = open_db(data)
-    print(f"RESULT sync ok rows={sync_logs(con, load_env())}")
-    return 0

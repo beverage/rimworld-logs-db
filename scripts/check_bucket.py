@@ -15,7 +15,7 @@ from pathlib import Path
 import duckdb
 
 from rimworld_logs_db import bucket, settings
-from rimworld_logs_db.layout import PART_TABLES, PATCH_TABLES, bucket_key
+from rimworld_logs_db.layout import LOG_INDEX_KEY, PART_TABLES, PATCH_TABLES, bucket_key
 
 failed = []
 
@@ -126,6 +126,14 @@ def main() -> int:
         same == count,
         f"{same} of {count}",
     )
+    indexed = f"read_parquet('s3://{name}/{LOG_INDEX_KEY}')"
+    held, matching = db.execute(
+        f"select (select count(*) from {indexed}), count(*) from {indexed} i"
+        f" join (select id, {part} part, created_at, size, sha256, mod_count, dlcs from {logs}) l on l.id = i.id"
+        " where l.part = i.shard and l.created_at = i.created_at and l.size = i.size and l.sha256 = i.sha256"
+        " and l.mod_count = i.mod_count and l.dlcs = i.dlcs"
+    ).fetchone()
+    check("the log index says what the logs files say", held == matching == count, f"{matching} of {count}")
     active_bytes = sum(size for key, size in objects.items() if key.startswith("patches/ActivePatches/"))
     print(f"-- ActivePatches {active_bytes / max(rows, 1):.2f} bytes a row in the bucket")
     print(f"RESULT bucket {'ok' if not failed else 'failed'} failed={len(failed)}")

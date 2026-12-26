@@ -16,6 +16,7 @@ In the bucket:
     modlists/week=<week>/part-NNN.parquet
     patches/<Table>/week=<week>/part-NNN.parquet
     state/index.sqlite                            a backup of the local index
+    index/log_index.parquet                       one row per log, replaced whole when a part goes up
     repos/mod_repos.parquet                       the mod_repos table, replaced by `repos --push`
     identify/workshop_ids/week=<week>/part-NNN.parquet
     identify/assemblies/week=<week>/part-NNN.parquet
@@ -35,6 +36,7 @@ PATCH_TABLES = ("HugslibLogs", "ActivePatches", "HarmonyPatches", "HarmonyPatchN
 PART_TABLES = (LOGS, MODLISTS, *PATCH_TABLES)
 IDENTIFY_TABLES = ("workshop_ids", "assemblies")
 STATE_KEY = "state/index.sqlite"
+LOG_INDEX_KEY = "index/log_index.parquet"
 REPOS = "repos"
 MOD_REPOS_KEY = "repos/mod_repos.parquet"
 

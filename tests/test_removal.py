@@ -48,7 +48,7 @@ def test_a_dry_run_changes_nothing(archive):
     assert {table: path.read_bytes() for table, path in archive.paths.items()} == before
     assert archive.state(archive.ids.A) == "packed"
     assert archive.con.execute("SELECT COUNT(*) FROM removed").fetchone()[0] == 0
-    assert (archive.supabase.deletes, archive.supabase.removed) == ([], {})
+    assert archive.supabase.removed == {}
     assert list(archive.data.rglob("*.new")) == []
     assert not (archive.data / "removal").exists()
 
@@ -100,9 +100,8 @@ def test_the_index_records_the_removal(without_a):
     assert con.execute("SELECT logs FROM parts").fetchone()[0] == 5
 
 
-def test_supabase_loses_the_row_and_gains_a_removed_entry(without_a):
+def test_supabase_gains_a_removed_entry(without_a):
     removed = without_a.ids.A
-    assert without_a.supabase.deletes == [(f"/rest/v1/logs?id=eq.{removed}", "test-key")]
     assert without_a.supabase.removed[removed]["sha256"] == without_a.hashes[removed]
 
 
@@ -141,7 +140,7 @@ def test_a_log_can_be_removed_before_it_was_ever_listed(data, con, fake_supabase
     assert fake_supabase.removed == {}
 
 
-def test_a_removal_made_without_supabase_is_sent_at_the_next_sync(data, con, fake_supabase):
+def test_a_removal_made_without_supabase_is_sent_by_the_next_run(data, con, fake_supabase):
     removal.remove(data, [GIST], no_supabase=True)
     assert supabase.sync_removed(con, fake_supabase.env, data) == (0, 1)
     assert GIST in fake_supabase.removed

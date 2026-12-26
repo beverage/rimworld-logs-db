@@ -17,6 +17,13 @@ CREATE OR REPLACE VIEW modlists AS
 SELECT *
 FROM read_parquet('s3://hugslib-logs/modlists/*/*.parquet', hive_partitioning = true);
 
+-- One row per uploaded log: the parsed facts and the part that holds its text,
+-- with no text and no mod list. One file of about 20 MB, sorted by id: the
+-- fast way to look logs up by id, or to count over all of them.
+CREATE OR REPLACE VIEW log_index AS
+SELECT *
+FROM read_parquet('s3://hugslib-logs/index/log_index.parquet');
+
 -- One row per uploaded log, in the shape the patch tables join to.
 CREATE OR REPLACE VIEW HugslibLogs AS
 SELECT *

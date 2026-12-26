@@ -18,13 +18,13 @@ from . import (
     download,
     identify,
     listing,
+    log_index,
     packing,
     pipeline,
     pull,
     removal,
     reparse,
     repos,
-    supabase,
     workshop,
 )
 from .common import ConfigError, OutOfDate, UploadError, say
@@ -102,17 +102,17 @@ def build_parser() -> argparse.ArgumentParser:
     push.add_argument("--state", action="store_true", help="also copy the index database to the bucket")
     push.set_defaults(run=lambda a: bucket.push(a.data, a.keep_local, a.state))
 
-    sync = commands.add_parser("sync", help="upsert packed logs into the Supabase logs table")
-    sync.set_defaults(run=lambda a: supabase.sync(a.data))
+    found = commands.add_parser("log-index", help="write the bucket's one-row-per-log file again if it is out of date")
+    found.set_defaults(run=lambda a: log_index.refresh(a.data))
 
-    run = commands.add_parser("run", help="fetch, pack, push and sync week by week, newest first")
+    run = commands.add_parser("run", help="fetch, pack and push week by week, newest first")
     run.add_argument("--weeks", type=int, default=0, help="stop after this many weeks")
     run.add_argument("--since", type=iso_date, help="leave weeks older than the one containing this date")
     run.add_argument("--workers", type=int, default=4, help="downloads in flight at once")
     run.add_argument("--rps", type=float, default=6.0, help="requests a second across all workers")
     run.add_argument("--max-mb", type=int, default=64, help="skip logs larger than this")
     run.add_argument("--level", type=int, default=9, help="zstd level")
-    run.add_argument("--no-supabase", action="store_true", help="skip Supabase; `sync` can catch up later")
+    run.add_argument("--no-supabase", action="store_true", help="run without first fetching the removed list")
     run.add_argument("--backup-every", type=int, default=8, help="copy the index to the bucket every N weeks")
     run.set_defaults(
         run=lambda a: pipeline.run(
