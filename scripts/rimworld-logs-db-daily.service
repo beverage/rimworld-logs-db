@@ -1,0 +1,17 @@
+[Unit]
+Description=RimWorld Logs DB: daily listing and archiving, the open week packed as it goes
+# Five starts in all, from 00:30 to about 02:30 UTC, so the site's own tries at the night's numbers still find the logs.
+StartLimitIntervalSec=12h
+StartLimitBurst=5
+
+[Service]
+Type=oneshot
+WorkingDirectory=%h/.local/share/rimworld-logs-db
+Environment=PYTHONUNBUFFERED=1
+ExecStart=/bin/bash %h/.local/share/rimworld-logs-db/jobs/daily.sh
+StandardOutput=append:%h/.local/share/rimworld-logs-db/run.log
+StandardError=append:%h/.local/share/rimworld-logs-db/run.log
+Restart=on-failure
+RestartSec=30min
+# The logs are archived and only the Workshop steps failed: the next day's run does those.
+RestartPreventExitStatus=10

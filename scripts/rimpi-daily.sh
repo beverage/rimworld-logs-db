@@ -8,6 +8,8 @@
 #    items, new ones first, each about weekly (the whole Workshop, once `pull` has listed it), then name
 #    the creators due, also weekly (workshop).
 # Installed on rimpi as ~/.local/share/rimworld-logs-db/jobs/daily.sh, run by rimworld-logs-db-daily.timer.
+# rimworld-logs-db-daily.service starts it again after a failure, except on exit status 10: step 4 or 5
+# failed, the logs are archived by then, and the next day's run does what was left.
 set -euo pipefail
 data="$HOME/.local/share/rimworld-logs-db"
 bin="$HOME/rimworld-logs-db/.venv/bin/rimworld-logs-db"
@@ -36,7 +38,7 @@ say "upload, archive finished weeks, update the log index, back up the local ind
 # Steps 4 and 5 never open the index. They give way to rim-sentinel while it runs, never to this job's
 # own unit, which would wait on itself.
 say "read Workshop ids and DLLs off the new parts"
-"$bin" identify --yield-to rim-sentinel.service
+"$bin" identify --yield-to rim-sentinel.service || exit 10
 say "load the Workshop id pairs and refresh Steam's record of their items"
-"$bin" workshop --yield-to rim-sentinel.service --limit 12000
+"$bin" workshop --yield-to rim-sentinel.service --limit 12000 || exit 10
 say done
