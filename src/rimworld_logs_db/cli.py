@@ -67,7 +67,11 @@ def build_parser() -> argparse.ArgumentParser:
     index.add_argument(
         "--since", type=iso_date, default=RELEASE_1_6, help="oldest upload date (default: the 1.6 release)"
     )
-    index.add_argument("--new", action="store_true", help="stop at the first page with nothing new")
+    index.add_argument(
+        "--new",
+        action="store_true",
+        help="stop at the first page with nothing new, and save nothing if cut short before it",
+    )
     index.add_argument("--start-page", type=int, default=1, help="list page to start from, to resume a walk")
     index.add_argument("--max-pages", type=int, default=0, help="read at most this many pages")
     index.add_argument(

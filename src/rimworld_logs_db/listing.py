@@ -11,6 +11,12 @@ seconds of request time a minute, so pages are read one at a time. Two years
 is about 2,450 pages, some six hours. A week run can start meanwhile, because
 the walk goes newest first and stays ahead of it.
 
+A daily top-up (`--new`) stops at the first page it already knows, so the
+index must never hold a page without the ones after it. It therefore saves
+nothing until it gets there. A walk back to a date saves every page as it
+goes, because losing hours of it would cost more. Cut short, it leaves such a
+hole, so finish it with `--start-page` before the next `--new`.
+
 Before listing anything the removed list is copied down from Supabase, so a
 log taken out on request is refused even by an index built from nothing.
 """
@@ -184,8 +190,9 @@ def index(
 ) -> int:
     """Walk the list newest first until it passes `since`, a date as YYYY-MM-DD.
 
-    `new_only` stops at the first page that adds nothing, for a daily top-up.
-    `start_page` resumes a walk that was interrupted.
+    `new_only` stops at the first page that adds nothing, for a daily top-up,
+    and saves nothing unless it gets that far. Any other walk saves each page
+    as it goes, and `start_page` resumes one that was interrupted.
     """
     con = open_db(data)
     token = github_token()
@@ -196,6 +203,7 @@ def index(
 
     cutoff = f"{since}T00:00:00Z"
     walk, page, finished = Walk(), start_page, False
+    held: list[list[dict]] = []
     try:
         with cf.ThreadPoolExecutor(max_workers=workers) as pool:
             while not finished:
@@ -206,6 +214,10 @@ def index(
                 results = list(pool.map(lambda path: api_get(path, token), paths))
                 for number, (gists, _) in zip(batch, results, strict=True):
                     new, known = add_page(con, gists, cutoff)
+                    if new_only:
+                        # Only counted for now. An open write would hold up a run for as long as GitHub takes.
+                        con.rollback()
+                        held.append(gists)
                     walk.pages, walk.last_page = walk.pages + 1, number
                     walk.new, walk.known = walk.new + new, walk.known + known
                     passed_cutoff = not gists or gists[-1]["created_at"] < cutoff
@@ -219,18 +231,34 @@ def index(
                     say(f"  page {walk.last_page}: {walk.new} new, {walk.known} already known")
                 if not finished:
                     wait_for_budget([headers for _, headers in results], workers)
+        if new_only:
+            if not finished:
+                return cut_short(con, walk, new_only, "incomplete")
+            walk.new = walk.known = 0
+            for gists in held:
+                new, known = add_page(con, gists, cutoff)
+                walk.new, walk.known = walk.new + new, walk.known + known
+            con.commit()
     except GiveUp as exc:
-        con.commit()
         say(f"stopped: {exc}")
-        print(f"RESULT index failed {walk}")
-        return 1
+        return cut_short(con, walk, new_only, "failed")
     except KeyboardInterrupt:
-        con.commit()
-        print(f"RESULT index interrupted {walk}")
-        return 1
+        return cut_short(con, walk, new_only, "interrupted")
     total = con.execute("SELECT COUNT(*) FROM gists").fetchone()[0]
     print(f"RESULT index ok {walk} total={total}")
     return 0
+
+
+def cut_short(con: sqlite3.Connection, walk: Walk, new_only: bool, outcome: str) -> int:
+    """End a walk that did not get to its end: keep its pages, or with `new_only` none of them. Returns 1."""
+    if new_only:
+        con.rollback()
+        walk.new = 0
+        say("nothing was saved, so the next --new lists these uploads again")
+    else:
+        con.commit()
+    print(f"RESULT index {outcome} {walk}")
+    return 1
 
 
 def wait_for_budget(headers: list, workers: int) -> None:

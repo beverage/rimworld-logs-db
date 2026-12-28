@@ -81,7 +81,7 @@ A bucket created in R2's EU jurisdiction is served only from the `.eu.` host. Th
 | Command | What it does |
 |---|---|
 | `uv run rimworld-logs-db index --since 2024-11-18` | Lists uploads back to a date into the local index. |
-| `uv run rimworld-logs-db index --new` | Lists only uploads newer than the index already holds. |
+| `uv run rimworld-logs-db index --new` | Lists only uploads newer than the index already holds. Saves nothing if it is cut short. |
 | `uv run rimworld-logs-db run` | For each week, newest first: download, pack, upload, bring the log index up to date. |
 | `uv run rimworld-logs-db run --weeks 4` | The same, stopping after four weeks. |
 | `uv run rimworld-logs-db run --since 2026-05-19` | The same, leaving weeks older than the one containing that date. A restart keeps the same bound. |
@@ -105,6 +105,11 @@ A bucket created in R2's EU jurisdiction is served only from the `.eu.` host. Th
 **Failed downloads** are tried again by later runs, up to five runs in all; `fetch --retry-errors` queues them again after that. When ten downloads fail before the first one works, the cause is the machine, the network or the host, so the run stops, leaves the logs in the queue, prints the commonest error and exits with code 3.
 
 **Listing** is slower than it looks. A list request for this account takes about 10 seconds, and GitHub's secondary rate limit allows about 90 seconds of request time a minute, so pages are read one at a time. Two years is about 2,450 pages. The listing and a `run` can work at the same time: both go newest first, and the listing stays ahead.
+
+**A listing that is cut short** ends with exit code 1 and `RESULT index failed`, `interrupted` or `incomplete`. What to do next depends on the kind:
+
+- `index --new` stops at the first page with nothing new, so a page saved without the ones after it would hide them from every later `--new`. It saves nothing until it gets to that page. Run it again and it starts over. `--max-pages` counts as cutting it short when the limit comes first.
+- `index --since` saves each page as it goes. Finish it with the same `--since` and `--start-page` set to the `last_page` it printed, or to 1 if that is 0, before the next `--new`. Uploads that arrive in between only move older ones to later pages, so none are missed. A walk that `--max-pages` ended needs the same, although it ends with `RESULT index ok`.
 
 ## What stays on disk
 
@@ -357,14 +362,14 @@ Run `remove` between runs. If a `run` is working on the same week at that moment
 uv run pytest
 ```
 
-The suite is 348 tests and takes about 25 seconds. Three download tests wait out real pauses of two to four seconds each, which is most of that time.
+The suite is 354 tests and takes about 25 seconds. Three download tests wait out real pauses of two to four seconds each, which is most of that time.
 
 No test touches GitHub, R2 or Supabase. A local HTTP server stands in for GitHub's raw file host, another for Supabase's REST interface, and a folder for the bucket. Those fixtures are in `tests/conftest.py`, along with `archive`, which packs six made-up logs into a part for the packing and removal tests to work on.
 
 | File | Covers |
 |---|---|
 | `test_parsing.py` | the mod list and the mods' names, the game version and the Harmony patch parsers |
-| `test_listing.py` | turning a page of the gist list into index rows |
+| `test_listing.py` | turning a page of the gist list into index rows, and a listing that is cut short |
 | `test_download.py` | one download: success, a short body, refusals, retries, the removed list |
 | `test_packing.py` | the six Parquet files of a part, the size of modlists' row groups, and the patch numbering |
 | `test_backfill.py` | building an old part's modlists file from its logs file, and what stops it |
