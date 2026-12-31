@@ -1,5 +1,6 @@
 """Keeping the removed list in Supabase in step with the index."""
 
+import gzip
 import io
 import urllib.error
 
@@ -99,6 +100,51 @@ def test_a_learned_removal_drops_a_log_already_downloaded(con, data, stage_log, 
     assert supabase.sync_removed(con, fake_supabase.env, data) == (1, 0)
     assert con.execute("SELECT state FROM gists WHERE id = ?", ("c" * 32,)).fetchone() == ("removed",)
     assert not staged.exists()
+
+
+class Served(io.BytesIO):
+    """A response with this body, packed when asked."""
+
+    def __init__(self, body: bytes, packed: bool = False):
+        super().__init__(gzip.compress(body) if packed else body)
+        self.headers = {"Content-Encoding": "gzip"} if packed else {}
+
+
+def test_answers_are_asked_for_packed_and_read_either_way(monkeypatch):
+    asked, answers = [], [Served(b'[{"id": 1}]', packed=True), Served(b'[{"id": 1}]')]
+    monkeypatch.setattr(supabase.urllib.request, "urlopen", lambda call, timeout: asked.append(call) or answers.pop(0))
+    for _ in range(2):
+        assert supabase.request(ENV, "GET", "/rest/v1/x") == b'[{"id": 1}]'
+    assert asked[0].get_header("Accept-encoding") == "gzip"
+
+
+def test_a_packed_answer_cut_short_is_an_error_that_says_so(monkeypatch):
+    cut = Served(b"")
+    cut.headers = {"Content-Encoding": "gzip"}
+    cut.write(gzip.compress(b"[1, 2, 3]" * 99)[:-12])
+    cut.seek(0)
+    monkeypatch.setattr(supabase.urllib.request, "urlopen", lambda call, timeout: cut)
+    with pytest.raises(UploadError, match="cut short"):
+        supabase.request(ENV, "GET", "/rest/v1/x")
+
+
+def test_why_a_request_was_refused_is_read_packed_too(monkeypatch):
+    def refuse(call, timeout):
+        why = gzip.compress(b'{"code":"PGRST205","message":"no such table"}')
+        raise urllib.error.HTTPError(call.full_url, 404, "no", {"Content-Encoding": "gzip"}, io.BytesIO(why))
+
+    monkeypatch.setattr(supabase.urllib.request, "urlopen", refuse)
+    with pytest.raises(ConfigError, match="no such table"):
+        supabase.request(ENV, "GET", "/rest/v1/x")
+
+
+def test_a_refusal_that_does_not_unpack_still_says_its_status(monkeypatch):
+    def refuse(call, timeout):
+        raise urllib.error.HTTPError(call.full_url, 502, "no", {"Content-Encoding": "gzip"}, io.BytesIO(b"<html>"))
+
+    monkeypatch.setattr(supabase.urllib.request, "urlopen", refuse)
+    with pytest.raises(UploadError, match="HTTP 502"):  # pull.patient() tries again by this
+        supabase.request(ENV, "GET", "/rest/v1/x")
 
 
 def test_the_databases_size_comes_from_the_metrics(monkeypatch):

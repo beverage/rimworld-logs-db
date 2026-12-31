@@ -16,12 +16,14 @@ exposed beside it.
 from __future__ import annotations
 
 import base64
+import gzip
 import json
 import re
 import sqlite3
 import urllib.error
 import urllib.parse
 import urllib.request
+import zlib
 from collections.abc import Callable
 from pathlib import Path
 
@@ -46,6 +48,17 @@ def postgrest_message(detail: str) -> str:
     return parsed.get("message", detail) if isinstance(parsed, dict) else detail
 
 
+def body_of(response) -> bytes:
+    """A response's body as it was before the server packed it."""
+    body = response.read()
+    if (response.headers or {}).get("Content-Encoding") != "gzip":
+        return body
+    try:
+        return gzip.decompress(body)
+    except (OSError, EOFError, zlib.error) as exc:
+        raise UploadError("Supabase's answer could not be unpacked: it was cut short, or is not gzip") from exc
+
+
 def request(
     env: dict[str, str], method: str, path: str, body=None, prefer: str | None = None, schema: str = SCHEMA
 ) -> bytes:
@@ -54,6 +67,8 @@ def request(
     headers = {
         "apikey": env["SUPABASE_SECRET_KEY"],
         "User-Agent": USER_AGENT,
+        # What leaves Supabase is metered, and its JSON packs to a quarter or less.
+        "Accept-Encoding": "gzip",
         "Accept-Profile": schema,
         "Content-Profile": schema,
     }
@@ -66,9 +81,12 @@ def request(
     call = urllib.request.Request(env["SUPABASE_URL"].rstrip("/") + path, data=payload, headers=headers, method=method)
     try:
         with urllib.request.urlopen(call, timeout=60) as response:
-            return response.read()
+            return body_of(response)
     except urllib.error.HTTPError as exc:
-        detail = exc.read()[:300].decode("utf-8", "replace")
+        try:
+            detail = body_of(exc)[:300].decode("utf-8", "replace")
+        except UploadError:  # the status is what tells whether to try again
+            detail = ""
         if exc.code == 404 and "PGRST205" in detail:
             raise ConfigError(
                 f"a Supabase table is missing ({postgrest_message(detail)}):"

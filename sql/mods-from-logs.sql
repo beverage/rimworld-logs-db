@@ -35,7 +35,8 @@ create index if not exists log_workshop_ids_workshop_id on mods.log_workshop_ids
 -- this project's log_items, and keeps two rules whoever writes (mods.keep_newest_reading): of two readings
 -- the one with the later checked_at stands, and a null never replaces a value. So send with each row when
 -- Steam was asked, not when it is sent. `workshop` and `pull` write every item; rim-sentinel writes those
--- it sees listed, minutes after an upload. changed_at is when anything in the row last changed.
+-- it sees listed, minutes after an upload. changed_at is when anything in the row but name_checked_at last
+-- changed.
 --
 -- result is Steam's answer when checked_at: 1 the item is public; 9 Steam returns no record anyone
 -- may see (deleted, private and friends-only items all answer so). Any other answer writes nothing.
