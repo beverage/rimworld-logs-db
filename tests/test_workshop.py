@@ -270,3 +270,108 @@ def test_a_run_asks_about_every_item_any_table_has_and_writes_none_of_rim_sentin
     assert asked == ["11", "33", "44"]
     assert {table for method, table in calls if method != "GET"} == {"log_workshop_ids", "workshop_items"}
     assert "items=5 due=3 asked=3 found=3" in capsys.readouterr().out
+
+
+NOW = dt.datetime(2026, 12, 31, 12, tzinfo=dt.UTC)
+
+
+def new_item(workshop_id, published, asked):
+    """A row of published_since's: published and last asked about so many hours ago."""
+    ago = [(NOW - dt.timedelta(hours=hours)).isoformat() for hours in (published, asked)]
+    return {"workshop_id": workshop_id, "created_at": ago[0], "checked_at": ago[1]}
+
+
+def test_a_new_item_is_asked_about_every_three_hours_then_daily_then_not_here():
+    day = 24
+    items = [
+        new_item(1, 1, 1),  # just read
+        new_item(2, 2 * day, 3),
+        new_item(3, 4 * day, 3),  # past three days: once a day
+        new_item(4, 4 * day, 21),
+        new_item(5, 13 * day, 30),
+        new_item(6, 15 * day, 30),  # past two weeks: the weekly refresh has it
+    ]
+    assert workshop.due_new(items, NOW) == [5, 4, 2]  # the longest unchecked first
+
+
+def test_new_items_are_read_from_the_highest_id_down_until_a_page_is_older():
+    top = [new_item(9000 - n, 5, 1) for n in range(supabase.PAGE)]
+    # No publication date, an older item, and one that was published lately but kept an older id.
+    mixed = [
+        {"workshop_id": 7000, "created_at": None, "checked_at": STAMP},
+        new_item(6999, 500, 1),
+        new_item(6998, 6, 1),
+    ]
+    mixed += [new_item(6000 - n, 500, 1) for n in range(supabase.PAGE - 3)]
+    older = [new_item(4000 - n, 600, 1) for n in range(supabase.PAGE)]
+    send = Recorder(pages=[top, mixed, older, [new_item(1, 700, 1)]])
+    found = workshop.published_since(send, NOW - dt.timedelta(days=14))
+    assert [row["workshop_id"] for row in found] == [*(row["workshop_id"] for row in top), 6998]
+    assert len(send.calls) == 3  # nothing below the older page is read
+    assert "order=workshop_id.desc" in send.calls[0][1] and "workshop_id=lt" not in send.calls[0][1]
+    assert f"workshop_id=lt.{top[-1]['workshop_id']}" in send.calls[1][1]
+
+
+def test_a_short_page_is_the_last():
+    send = Recorder(pages=[[new_item(1, 5, 1)]])
+    assert len(workshop.published_since(send, NOW - dt.timedelta(days=14))) == 1
+    assert len(send.calls) == 1
+
+
+@pytest.fixture
+def new_items(monkeypatch):
+    """Runs new-items against one page of the table. Gives the ids Steam was asked about and the rows written."""
+    now = dt.datetime.now(dt.UTC)
+    hours = [(now - dt.timedelta(hours=n)).isoformat() for n in (4, 30)]
+    page = [
+        {"workshop_id": 3, "created_at": hours[0], "checked_at": hours[0]},
+        {"workshop_id": 2, "created_at": hours[1], "checked_at": now.isoformat()},
+        {"workshop_id": 1, "created_at": hours[1], "checked_at": hours[1]},
+    ]
+    asked, written = [], []
+
+    def request(env, method, path, body=None, prefer=None, schema=None):
+        assert schema == "mods"
+        assert path.startswith("/rest/v1/workshop_items?")  # no other table is read or written
+        if method == "GET":
+            return json.dumps(page).encode()
+        written.extend(body)
+        return b""
+
+    class Net:
+        def __init__(self, *args):
+            pass
+
+        def steam(self, ids):
+            asked.append(ids)
+            return [detail(int(i), subscriptions=24) for i in ids]
+
+    monkeypatch.setattr(workshop, "load_env", dict)
+    monkeypatch.setattr(workshop.identify, "yielding", lambda units: lambda: None)
+    monkeypatch.setattr(workshop.supabase, "request", request)
+    monkeypatch.setattr(workshop.repos, "Net", Net)
+    return asked, written
+
+
+def test_a_run_writes_steams_new_count_of_the_items_due(new_items, capsys):
+    asked, written = new_items
+    assert workshop.load_new([]) == 0
+    assert asked == [["1", "3"]]
+    assert [(row["workshop_id"], row["subscriptions"]) for row in written] == [(1, 24), (3, 24)]
+    assert "RESULT new-items ok items=3 due=2 asked=2 found=2" in capsys.readouterr().out
+
+
+def test_a_dry_run_of_new_items_asks_and_writes_nothing(new_items, capsys):
+    asked, written = new_items
+    assert workshop.load_new([], dry_run=True) == 0
+    assert (asked, written) == ([], [])
+    assert "RESULT new-items dry-run items=3 due=2" in capsys.readouterr().out
+
+
+def test_a_run_steam_stops_answering_says_so_and_fails(new_items, monkeypatch, capsys):
+    def steam(self, ids):
+        raise workshop.GiveUp("Steam's item details: still failing")
+
+    monkeypatch.setattr(workshop.repos.Net, "steam", steam)
+    assert workshop.load_new([]) == 1
+    assert "RESULT new-items stopped items=3 due=2 asked=0" in capsys.readouterr().out

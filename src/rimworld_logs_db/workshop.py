@@ -22,6 +22,12 @@ rim-sentinel writes workshop_items too, and the database keeps the later of two 
 checked_at. Nothing here goes into mods.items, the list of what rim-sentinel scans, because
 rim-sentinel reads that one back and acts on what it finds (sql/mods-from-logs.sql says how). This
 step only reads the ids there.
+
+new-items: ask Steam again about the items published lately. An item's subscribers are read minutes
+after its upload, when it has next to none, and a week is long in its first days: of the items of 24
+to 31 December 2026, two in five had at least twice the subscribers the table said. So this runs every
+few hours and asks about each new item as often as NEW_ITEMS says, going by checked_at, so a run that
+was missed or stopped is made up for by the next one. After that the weekly refresh is enough.
 """
 
 from __future__ import annotations
@@ -49,6 +55,14 @@ FOUND = 1
 # Steam's answer for an item with no record anyone may see: deleted, private and friends-only alike.
 GONE = 9
 UPSERT = supabase.UPSERT
+
+# How often Steam is asked about a new item: for this long after it was published, once its last answer
+# is this old. A little under the three hours between two runs, and under a day, so that each run finds
+# what it should though the one before it took a while.
+NEW_ITEMS = (
+    (dt.timedelta(days=3), dt.timedelta(hours=2.5)),
+    (dt.timedelta(days=14), dt.timedelta(hours=20)),
+)
 
 Send = Callable[..., bytes]
 
@@ -118,6 +132,36 @@ def due(workshop_ids: list[int], last: dict[int, str], now: dt.datetime, refresh
     new = [w for w in workshop_ids if w not in last]
     stale = [(dt.datetime.fromisoformat(last[w]), w) for w in workshop_ids if w in last]
     return new + [w for when, w in sorted(stale) if when < limit]
+
+
+def published_since(send: Send, since: dt.datetime) -> list[dict]:
+    """The items published since then: their ids, when they were published and when last asked about.
+
+    Steam hands out ids in order, so the newest items have the highest ones. The table is read down from
+    the top until a whole page is older, since it is large and has no index by date. An item that kept an
+    old id and was published much later is missed, and so is one that Steam has never shown: the weekly
+    refresh has both."""
+    out: list[dict] = []
+    query = {"select": "workshop_id,created_at,checked_at", "order": "workshop_id.desc", "limit": supabase.PAGE}
+    while True:
+        page = json.loads(send("GET", f"/rest/v1/{ITEMS}?{urllib.parse.urlencode(query)}") or b"[]")
+        recent = [row for row in page if row["created_at"] and dt.datetime.fromisoformat(row["created_at"]) >= since]
+        out.extend(recent)
+        if not recent or len(page) < supabase.PAGE:
+            return out
+        query["workshop_id"] = f"lt.{page[-1]['workshop_id']}"
+
+
+def due_new(items: list[dict], now: dt.datetime) -> list[int]:
+    """The ids of the new items to ask Steam about now, the longest unchecked first."""
+    due = []
+    for item in items:
+        age = now - dt.datetime.fromisoformat(item["created_at"])
+        checked_at = dt.datetime.fromisoformat(item["checked_at"])
+        pause = next((pause for young, pause in NEW_ITEMS if age <= young), None)
+        if pause is not None and now - checked_at >= pause:
+            due.append((checked_at, item["workshop_id"]))
+    return [workshop_id for _, workshop_id in sorted(due)]
 
 
 def when(epoch) -> str | None:
@@ -263,3 +307,33 @@ def load(yield_to: list[str], refresh_after_days: int, limit: int = 0, dry_run: 
         + " ".join(f"{key}={value}" for key, value in counts.items())
     )
     return code or creators.load(send, steam_key(env), wait)
+
+
+def load_new(yield_to: list[str], dry_run: bool = False) -> int:
+    """Ask Steam again about the items published lately. With dry_run, read and count only."""
+    wait = identify.yielding(yield_to)
+    env = load_env()
+
+    def send(method: str, path: str, body=None, prefer: str | None = None) -> bytes:
+        return supabase.request(env, method, path, body, prefer, schema=SCHEMA)
+
+    wait()
+    now = dt.datetime.now(dt.UTC)
+    items = published_since(send, now - max(young for young, _ in NEW_ITEMS))
+    todo = due_new(items, now)
+    if dry_run:
+        print(f"RESULT new-items dry-run items={len(items)} due={len(todo)}")
+        return 0
+    counts = {"asked": 0, "found": 0, "gone": 0, "no_answer": 0}
+    outcome, code = "ok", 0
+    try:
+        fill_items(send, repos.Net(None, 1.0).steam, todo, wait, counts)
+    except GiveUp as exc:
+        # What was sent stays; the next run asks about the rest.
+        say(f"  {exc}")
+        outcome, code = "stopped", 1
+    print(
+        f"RESULT new-items {outcome} items={len(items)} due={len(todo)} "
+        + " ".join(f"{key}={value}" for key, value in counts.items())
+    )
+    return code

@@ -48,7 +48,7 @@ The package has one module per step of the pipeline:
 | `repos.py` | `repos`: matches the archive's mods to their GitHub repositories, as the `mod_repos` table |
 | `identify.py` | `identify`: reads each mod's Workshop ids and DLLs off the logs in the bucket |
 | `reparse.py` | `reparse`: reads packed logs' mod lists again after a fix to the parser |
-| `workshop.py` | `workshop`: loads the logs' Workshop ids into Supabase's `mods` schema, with Steam's record of each item |
+| `workshop.py` | `workshop`: loads the logs' Workshop ids into Supabase's `mods` schema, with Steam's record of each item; `new-items`: asks about the newest again |
 | `co_creators.py` | `co-creators`: asks Steam which accounts co-created each Workshop item |
 | `backfill.py` | gives each part uploaded before modlists files existed its modlists file, run once by `scripts/backfill_modlists.py` |
 
@@ -92,6 +92,7 @@ A bucket created in R2's EU jurisdiction is served only from the `.eu.` host. Th
 | `uv run rimworld-logs-db identify` | Reads each mod's Workshop ids and DLLs off the parts not yet read. See below. |
 | `uv run rimworld-logs-db reparse` | Reads the mod lists of parts made by an older parser again. See below. |
 | `uv run rimworld-logs-db workshop` | Loads the Workshop id pairs into Supabase and asks Steam about their items. See below. |
+| `uv run rimworld-logs-db new-items` | Asks Steam again about the items of the last two weeks, the newest most often. See below. |
 | `uv run rimworld-logs-db co-creators` | Asks Steam which accounts co-created each item, a seventh of the accounts a day. See below. |
 
 `run` chains four steps that also exist as commands of their own, for redoing one by hand: `fetch`, `pack`, `push` and `log-index`. Every command resumes where an earlier one stopped. The week still in progress is skipped, because uploads are still arriving for it.
@@ -233,6 +234,14 @@ When the daily job fails while listing, fetching, packing or archiving, `scripts
 
 A column added to `workshop_items` fills in as each item is asked again. To fill it at once, run `workshop --refresh-after 0` (with the same `--yield-to`), which asks about every item, about 710 calls; tags were added this way, and so were the description, preview address and subscriber count. The tags carry the game versions authors mark (`1.6`, `1.7`), and `mods.known_items.game_versions` uses them for items whose About.xml rim-sentinel has not read. `mods.known_items.translation` likewise takes rim-sentinel's verdict from the item's files when it has one, else the Translation tag. rim-sentinel's migration must be in place before `sql/mods-from-logs.sql` is run again. A null in `content_descriptors`, Steam's marks for mature content, means not known.
 
+## Asking about new items again
+
+An item's record is first read minutes after its upload, when it has next to no subscribers, and `workshop` comes back to it after a week. Of the items of 24 to 31 December 2026, 43% had at least ten more subscribers than the table said and at least twice as many. `new-items` closes that gap. It asks Steam about the items published in the last three days whenever their last answer is 2.5 hours old, and about those of the last two weeks when it is 20 hours old (`NEW_ITEMS`). After two weeks the weekly refresh is enough.
+
+It goes by `checked_at` alone, so it needs no list of its own, a missed run is made up for by the next, and `workshop` has nothing left to do for an item asked about here. It finds the new items by reading `mods.workshop_items` from the highest Workshop id down until a page of 1,000 is older than two weeks, because Steam hands out ids in order and the table has no index by date. That is five or six pages, about 75 KB packed. It writes the same row as `workshop` and no other table.
+
+On rimpi it is a job of its own, every three hours from 02:40 UTC: `scripts/rimworld-logs-db-new-items.service` and `.timer`, with `new-items.log` beside `run.log`. `--dry-run` says how many items are due and writes nothing.
+
 ## Reading co-creators
 
 Steam's record of an item names only the account that owns it. `co-creators` asks for each account's files instead (IPublishedFileService/GetUserFiles, up to 500 ids a call), which include those it co-created, and writes the other accounts of each item to `mods.workshop_items.co_creators`. The Workshop page lists them all, but it refused a trial that read one page a second. It needs the Steam key, and rim-sentinel's migration `20261225200000_co_creators.sql` in place first.
@@ -364,7 +373,7 @@ Run `remove` between runs. If a `run` is working on the same week at that moment
 uv run pytest
 ```
 
-The suite is 354 tests and takes about 25 seconds. Three download tests wait out real pauses of two to four seconds each, which is most of that time.
+The suite is 374 tests and takes about 25 seconds. Three download tests wait out real pauses of two to four seconds each, which is most of that time.
 
 No test touches GitHub, R2 or Supabase. A local HTTP server stands in for GitHub's raw file host, another for Supabase's REST interface, and a folder for the bucket. Those fixtures are in `tests/conftest.py`, along with `archive`, which packs six made-up logs into a part for the packing and removal tests to work on.
 
@@ -379,7 +388,7 @@ No test touches GitHub, R2 or Supabase. A local HTTP server stands in for GitHub
 | `test_reparse.py` | correcting a part's mod lists in all four places, the checks before an upload, and a run that stops halfway |
 | `test_log_index.py` | what the log index holds, when it is written again, and a write that is cut short |
 | `test_supabase.py` | merging the removed list both ways, and the errors Supabase answers with |
-| `test_workshop.py` | summing the Workshop id pairs, replacing them in Supabase, and turning Steam's records into item rows |
+| `test_workshop.py` | summing the Workshop id pairs, replacing them in Supabase, turning Steam's records into item rows, and which new items are asked about again |
 | `test_co_creators.py` | reading co-creators off each account's files, and what takes a credit away |
 | `test_links.py` | rim-sentinel's link rules, copied with them |
 | `test_removal.py` | removing a log on disk, in the bucket and before it was ever listed |

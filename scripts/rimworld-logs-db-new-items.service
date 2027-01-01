@@ -1,0 +1,13 @@
+[Unit]
+Description=RimWorld Logs DB: Steam's record of the Workshop items of the last two weeks, asked for again
+
+[Service]
+Type=oneshot
+WorkingDirectory=%h/.local/share/rimworld-logs-db
+Environment=PYTHONUNBUFFERED=1
+ExecStart=%h/rimworld-logs-db/.venv/bin/rimworld-logs-db new-items --yield-to rim-sentinel.service
+StandardOutput=append:%h/.local/share/rimworld-logs-db/new-items.log
+StandardError=append:%h/.local/share/rimworld-logs-db/new-items.log
+# A run takes a minute or two besides the waiting. One that is cut off is made up for by the next.
+TimeoutStartSec=2h
+Nice=10

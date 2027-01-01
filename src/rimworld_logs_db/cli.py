@@ -195,6 +195,19 @@ def build_parser() -> argparse.ArgumentParser:
     items.add_argument("--dry-run", action="store_true", help="read and count, and write nothing")
     items.set_defaults(run=lambda a: workshop.load(a.yield_to, a.refresh_after, a.limit, a.dry_run))
 
+    fresh = commands.add_parser(
+        "new-items", help="ask Steam again about the Workshop items of the last two weeks, the newest most often"
+    )
+    fresh.add_argument(
+        "--yield-to",
+        action="append",
+        default=[],
+        metavar="UNIT",
+        help="wait while this systemd user unit runs; may be given more than once",
+    )
+    fresh.add_argument("--dry-run", action="store_true", help="read and count, and write nothing")
+    fresh.set_defaults(run=lambda a: workshop.load_new(a.yield_to, a.dry_run))
+
     made = commands.add_parser("co-creators", help="ask Steam which accounts co-created each Workshop item")
     made.add_argument("--all", action="store_true", help="ask about every account, not the seventh whose day it is")
     made.add_argument("--dry-run", action="store_true", help="count the accounts, and ask and write nothing")

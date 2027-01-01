@@ -1,0 +1,9 @@
+[Unit]
+Description=RimWorld Logs DB: new items every three hours, clear of the nightly jobs from 00:30 to 02:30 UTC
+
+[Timer]
+OnCalendar=*-*-* 02/3:40:00 UTC
+Persistent=true
+
+[Install]
+WantedBy=timers.target
