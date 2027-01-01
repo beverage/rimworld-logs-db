@@ -149,7 +149,7 @@ One row per distinct patch. Two patches are the same row when all four of `Targe
 |---|---|---|
 | `HarmonyPatchId` | integer | The patch's number. |
 | `Target` | text | The patched method as the log prints it, such as `Pawn.GetGizmos`. |
-| `Kind` | text | `prefix`, `postfix` or `transpiler`. |
+| `Kind` | text | `prefix`, `postfix` or `transpiler`. `finalizer`, `inner prefix`, `inner postfix` and `inner finalizer` are read too, but no uploader prints them yet: see [What the source logs leave out](#what-the-source-logs-leave-out). A label the parser does not know is kept here as the log prints it. |
 | `Priority` | integer | The Harmony priority, or null when the patch leaves it at the default. |
 | `Method` | text | The patch method's full name, such as `RimHUD.Access.Patch.Verse_ActiveTip_DrawInner.Prefix`. |
 | `HarmonyPatchNamespaceId` | integer | The namespace the patch method lives in. |
@@ -168,7 +168,18 @@ A namespace is the closest thing the log gives to "which mod owns this patch". I
 These limits come from how HugsLib prints its patch list. No query can work around them.
 
 - **A target has no namespace and no parameter list.** HugsLib prints `Type.Method`. Overloads of one method share a name, and so do same-named types from different mods.
-- **Finalizers are not listed.** HugsLib prints prefixes, postfixes and transpilers. A mod that only adds a finalizer to a method does not appear as patching it.
+- **Finalizers and infixes are not listed.** HugsLib and Log Publisher print prefixes, postfixes and transpilers. A mod that only adds a finalizer or an infix to a method does not appear as patching it. A method with no other patches is printed as `(no patches)`, and the tables have no row for it.
+
+  The parser reads four more labels, in case a later Log Publisher prints them:
+
+  | Label in the log | `Kind` |
+  |---|---|
+  | `FIN` | `finalizer` |
+  | `PRE-inner` | `inner prefix` |
+  | `post-inner` | `inner postfix` |
+  | `FIN-inner` | `inner finalizer` |
+
+  Once a release prints them, its logs will list these kinds and older logs still will not. Compare only logs from that release on: a missing row in any other log says nothing.
 - **Execution order is not in the tables.** HugsLib prints the patches on a method in the order they run. The tables keep which patches are present, and the order is still in `logs.text`.
 - **Long logs are cut.** Unless the player allows unlimited size, the uploader keeps the first 10,000 lines. The mod list and patch list come before the log body, so they survive the cut. Errors late in a long session do not.
 - **A few logs have no version line.** In one week of 2,123 logs, 9 had a null `game_version`.

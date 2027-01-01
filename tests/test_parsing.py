@@ -110,6 +110,45 @@ def test_patches_are_read_per_kind_with_priority():
     }
 
 
+def patches_on(rest: str) -> set[tuple]:
+    """Kind, priority and method of each patch read off one line of the patch block."""
+    return {patch[1:] for patch in parsing.parse_patches(f"Active Harmony patches:\nPawn.Tick: {rest}\n\n")}
+
+
+def test_finalizers_and_infixes_are_kinds_of_their_own():
+    line = (
+        "PRE: A.B.Pre post: A.B.Post TRANS: C.D.Trans FIN: [200]E.F.Fin, E.F.Fin2 "
+        "PRE-inner: G.H.InPre post-inner: [800]G.H.InPost FIN-inner: G.H.InFin"
+    )
+    assert patches_on(line) == {
+        ("prefix", None, "A.B.Pre"),
+        ("postfix", None, "A.B.Post"),
+        ("transpiler", None, "C.D.Trans"),
+        ("finalizer", 200, "E.F.Fin"),
+        ("finalizer", None, "E.F.Fin2"),
+        ("inner prefix", None, "G.H.InPre"),
+        ("inner postfix", 800, "G.H.InPost"),
+        ("inner finalizer", None, "G.H.InFin"),
+    }
+
+
+@pytest.mark.parametrize("label", parsing.PATCH_KINDS)
+def test_every_label_is_read_when_it_stands_alone(label):
+    assert patches_on(f"{label}: A.B.C") == {(parsing.PATCH_KINDS[label], None, "A.B.C")}
+
+
+def test_an_unknown_label_is_a_kind_and_not_part_of_the_name_before_it():
+    assert patches_on("PRE: A.B.Pre TRANS: C.D.Trans FINAL: E.F.Fin") == {
+        ("prefix", None, "A.B.Pre"),
+        ("transpiler", None, "C.D.Trans"),
+        ("FINAL", None, "E.F.Fin"),
+    }
+
+
+def test_a_method_with_no_listed_patches_has_none():
+    assert patches_on("(no patches)") == set()
+
+
 def test_a_patch_listed_twice_is_returned_once():
     patches = parsing.parse_patches(PATCH_LOG)
     assert len(patches) == len(set(patches))

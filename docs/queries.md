@@ -132,7 +132,7 @@ WHERE n.Namespace = 'RimHUD.Access.Patch'
 ORDER BY p.Target, p.Kind;
 ```
 
-The split between prefixes, postfixes and transpilers:
+The split between kinds of patch. Finalizers and infixes are missing from the logs themselves, as [tables.md](tables.md#what-the-source-logs-leave-out) explains:
 
 ```sql
 SELECT p.Kind, count(*) AS active_rows, count(DISTINCT p.HarmonyPatchId) AS distinct_patches

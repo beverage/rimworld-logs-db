@@ -35,9 +35,20 @@ GAME_VERSION = re.compile(r"RimWorld (\d+\.\d+\.\d+) rev(\d+)")
 DLC_PREFIX = "ludeon.rimworld."
 TRIM_MARK = "(log trimmed to"
 
-PATCH_SECTION = re.compile(r"(?:^| )(PRE|post|TRANS): ")
+# Any word before a ": " opens a section, so a label we do not know never ends up inside a patch's name.
+PATCH_SECTION = re.compile(r"(?:^| )([A-Za-z][A-Za-z-]*): ")
 PATCH_PRIORITY = re.compile(r"^\[(-?\d+)\]")
-PATCH_KINDS = {"PRE": "prefix", "post": "postfix", "TRANS": "transpiler"}
+# HugsLib prints the first three. The other four are the labels proposed to Log Publisher for the rest of
+# Harmony's kinds; no log carries them until a release does.
+PATCH_KINDS = {
+    "PRE": "prefix",
+    "post": "postfix",
+    "TRANS": "transpiler",
+    "FIN": "finalizer",
+    "PRE-inner": "inner prefix",
+    "post-inner": "inner postfix",
+    "FIN-inner": "inner finalizer",
+}
 
 # A patch is identified by these four printed parts, in this order.
 Patch = tuple[str, str, int | None, str]  # target, kind, priority, method
@@ -91,8 +102,11 @@ def parse_patches(text: str) -> list[Patch]:
 
     HugsLib prints one line per patched method, "Type.Method: PRE: a, b post: c
     TRANS: d", naming each patch by its full method name with "[priority]" in
-    front when the priority is not the default. It prints no finalizers, and a
-    target carries neither namespace nor signature, so overloads share a name.
+    front when the priority is not the default. It prints no finalizers and no
+    infixes: a method with only those reads "(no patches)". A target carries
+    neither namespace nor signature, so overloads share a name.
+
+    A label missing from PATCH_KINDS becomes the kind as it is printed.
     """
     found = set()
     for line in block_after(text, "Active Harmony patches:"):
@@ -101,13 +115,14 @@ def parse_patches(text: str) -> list[Patch]:
             continue
         pieces = PATCH_SECTION.split(rest)
         for label, names in zip(pieces[1::2], pieces[2::2], strict=True):
+            kind = PATCH_KINDS.get(label, label)
             for name in names.split(", "):
                 name = name.strip()
                 priority = PATCH_PRIORITY.match(name)
                 if priority:
                     name = name[priority.end() :]
                 if name:
-                    found.add((target, PATCH_KINDS[label], int(priority[1]) if priority else None, name))
+                    found.add((target, kind, int(priority[1]) if priority else None, name))
     return list(found)
 
 
